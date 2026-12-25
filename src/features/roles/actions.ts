@@ -1,7 +1,8 @@
 "use server";
 
 import { eq, inArray, sql } from "drizzle-orm";
-import db, { mAkun, mRole } from "@/lib/db";
+import db, { mAkun, mRole, queryRead } from "@/lib/db";
+import { syncCmsRolesForAccounts } from "./sync-role";
 import { getSession, clearSessionMemoryCache } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -59,18 +60,25 @@ export async function createRoleAction(data: RoleInput): Promise<ActionResponse>
         label: parsed.data.label.trim(),
         deskripsi: parsed.data.description?.trim() || null,
         permissions: permissionsJson,
+        modul: "cms",
         isSystem: false,
         createdAt: now,
         updatedAt: now,
       })
       .returning();
 
-    // Tetapkan pengguna ke peran baru jika ada
+    // Tetapkan pengguna ke peran baru jika ada (sinkronkan T_Akun_Role modul 'cms' + M_Akun.id_role)
     if (parsed.data.assignedUserIds && parsed.data.assignedUserIds.length > 0) {
-      await db
-        .update(mAkun)
-        .set({ idRole: newRole.idRole, updatedAt: now })
+      const targetAkuns = await db
+        .select({ idAkun: mAkun.idAkun })
+        .from(mAkun)
         .where(inArray(mAkun.idPerisai, parsed.data.assignedUserIds));
+      await syncCmsRolesForAccounts({
+        idAkunList: targetAkuns.map((a) => a.idAkun),
+        newCmsRoleId: newRole.idRole,
+        actorIdPerisai: session.user.id,
+        now,
+      });
     }
 
     await writeAuditLog({
@@ -173,17 +181,37 @@ export async function updateRoleAction(
       .where(eq(mRole.idRole, numId))
       .returning();
 
-    // Kelola alokasi akun pengguna (User Assignment)
+    // Kelola alokasi akun pengguna (User Assignment) menggunakan T_Akun_Role + M_Akun.id_role
     const targetUserIds = new Set(parsed.data.assignedUserIds || []);
-    const currentUserIds = new Set(existing.akun.map((a) => a.idPerisai));
+    let currentUserIds = new Set(existing.akun.map((a) => a.idPerisai));
+    try {
+      const arRows = await queryRead<{ id_perisai: string }>(
+        `SELECT ak.id_perisai
+         FROM T_Akun_Role ar
+         JOIN M_Akun ak ON ak.id_akun = ar.id_akun
+         WHERE ar.id_role = ?`,
+        [numId]
+      );
+      if (arRows.length > 0) {
+        currentUserIds = new Set(arRows.map((r) => String(r.id_perisai)));
+      }
+    } catch {
+      // Fallback ke existing.akun bila DB lokal belum memiliki T_Akun_Role
+    }
 
     // Akun yang baru ditambahkan ke peran ini
     const toAdd = [...targetUserIds].filter((uid) => !currentUserIds.has(uid));
     if (toAdd.length > 0) {
-      await db
-        .update(mAkun)
-        .set({ idRole: numId, updatedAt: now })
+      const addAkuns = await db
+        .select({ idAkun: mAkun.idAkun })
+        .from(mAkun)
         .where(inArray(mAkun.idPerisai, toAdd));
+      await syncCmsRolesForAccounts({
+        idAkunList: addAkuns.map((a) => a.idAkun),
+        newCmsRoleId: numId,
+        actorIdPerisai: session.user.id,
+        now,
+      });
     }
 
     // Akun yang dikeluarkan dari peran ini (fallback ke role default EDITOR id: 4 atau ANGGOTA id: 5)
@@ -196,10 +224,16 @@ export async function updateRoleAction(
         .limit(1);
       const fallbackRoleId = defaultRole ? defaultRole.idRole : 4;
 
-      await db
-        .update(mAkun)
-        .set({ idRole: fallbackRoleId, updatedAt: now })
+      const removeAkuns = await db
+        .select({ idAkun: mAkun.idAkun })
+        .from(mAkun)
         .where(inArray(mAkun.idPerisai, toRemove));
+      await syncCmsRolesForAccounts({
+        idAkunList: removeAkuns.map((a) => a.idAkun),
+        newCmsRoleId: fallbackRoleId,
+        actorIdPerisai: session.user.id,
+        now,
+      });
     }
 
     await writeAuditLog({
@@ -267,8 +301,17 @@ export async function deleteRoleAction(id: number | string): Promise<ActionRespo
       };
     }
 
-    // Failsafe 2: Peran yang masih digunakan oleh akun tidak boleh dihapus
-    const akunCount = Number(existing.akunCount ?? 0);
+    // Failsafe 2: Peran yang masih digunakan oleh akun (baik di M_Akun maupun T_Akun_Role) tidak boleh dihapus
+    let akunCount = Number(existing.akunCount ?? 0);
+    try {
+      const arCountRows = await queryRead<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM T_Akun_Role WHERE id_role = ?`,
+        [numId]
+      );
+      akunCount = Math.max(akunCount, Number(arCountRows[0]?.cnt ?? 0));
+    } catch {
+      // Fallback bila DB lokal belum memiliki T_Akun_Role
+    }
     if (akunCount > 0) {
       return {
         success: false,

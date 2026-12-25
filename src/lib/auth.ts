@@ -118,8 +118,10 @@ export const getSession = cache(async function getSession(): Promise<Session | n
 
     const now = Math.floor(nowMs / 1000);
 
-    // 1 single JOIN query stateless via HTTP pipeline (menggantikan 7 query nested Prisma sekuensial)
-    const rows = await queryRead<{
+    // 1 single JOIN query stateless via HTTP pipeline:
+    // Prioritaskan role modul 'cms' dari T_Akun_Role (sumber kebenaran lintas 3 sistem),
+    // dengan fallback ke M_Akun.id_role bila belum ada baris di T_Akun_Role atau DB lokal lama.
+    type SessionRow = {
       expires_at: number;
       akun_is_active: number;
       nama_role: string;
@@ -132,37 +134,79 @@ export const getSession = cache(async function getSession(): Promise<Session | n
       dept_id: number | null;
       dept_slug: string | null;
       pos_title: string | null;
-    }>(
-      `SELECT
-        s.expires_at,
-        ak.is_active AS akun_is_active,
-        r.nama_role,
-        r.permissions AS role_permissions,
-        a.id_perisai,
-        a.nama_lengkap,
-        a.email,
-        k.id_departemen AS kep_id_departemen,
-        k.tier AS kep_tier,
-        d.id_departemen AS dept_id,
-        d.slug AS dept_slug,
-        j.nama_jabatan AS pos_title
-      FROM T_Sesi s
-      JOIN M_Akun ak ON ak.id_akun = s.id_akun
-      JOIN M_Role r ON r.id_role = ak.id_role
-      JOIN M_Anggota a ON a.id_perisai = ak.id_perisai
-      LEFT JOIN T_Kepengurusan k ON k.id_kepengurusan = (
-        SELECT k2.id_kepengurusan
-        FROM T_Kepengurusan k2
-        WHERE k2.id_perisai = a.id_perisai AND k2.status = 'aktif'
-        ORDER BY k2.id_kepengurusan DESC
-        LIMIT 1
-      )
-      LEFT JOIN M_Departemen d ON d.id_departemen = k.id_departemen
-      LEFT JOIN M_Jabatan j ON j.id_jabatan = k.id_jabatan
-      WHERE s.token = ?
-      LIMIT 1`,
-      [token]
-    );
+    };
+
+    let rows: SessionRow[];
+    try {
+      rows = await queryRead<SessionRow>(
+        `SELECT
+          s.expires_at,
+          ak.is_active AS akun_is_active,
+          COALESCE(r_cms.nama_role, r_legacy.nama_role) AS nama_role,
+          COALESCE(r_cms.permissions, r_legacy.permissions) AS role_permissions,
+          a.id_perisai,
+          a.nama_lengkap,
+          a.email,
+          k.id_departemen AS kep_id_departemen,
+          k.tier AS kep_tier,
+          d.id_departemen AS dept_id,
+          d.slug AS dept_slug,
+          j.nama_jabatan AS pos_title
+        FROM T_Sesi s
+        JOIN M_Akun ak ON ak.id_akun = s.id_akun
+        LEFT JOIN T_Akun_Role ar ON ar.id_akun = ak.id_akun AND ar.id_role IN (
+          SELECT id_role FROM M_Role WHERE modul = 'cms'
+        )
+        LEFT JOIN M_Role r_cms ON r_cms.id_role = ar.id_role
+        LEFT JOIN M_Role r_legacy ON r_legacy.id_role = ak.id_role
+        JOIN M_Anggota a ON a.id_perisai = ak.id_perisai
+        LEFT JOIN T_Kepengurusan k ON k.id_kepengurusan = (
+          SELECT k2.id_kepengurusan
+          FROM T_Kepengurusan k2
+          WHERE k2.id_perisai = a.id_perisai AND k2.status = 'aktif'
+          ORDER BY k2.id_kepengurusan DESC
+          LIMIT 1
+        )
+        LEFT JOIN M_Departemen d ON d.id_departemen = k.id_departemen
+        LEFT JOIN M_Jabatan j ON j.id_jabatan = k.id_jabatan
+        WHERE s.token = ?
+        ORDER BY r_cms.id_role ASC
+        LIMIT 1`,
+        [token]
+      );
+    } catch {
+      rows = await queryRead<SessionRow>(
+        `SELECT
+          s.expires_at,
+          ak.is_active AS akun_is_active,
+          r.nama_role,
+          r.permissions AS role_permissions,
+          a.id_perisai,
+          a.nama_lengkap,
+          a.email,
+          k.id_departemen AS kep_id_departemen,
+          k.tier AS kep_tier,
+          d.id_departemen AS dept_id,
+          d.slug AS dept_slug,
+          j.nama_jabatan AS pos_title
+        FROM T_Sesi s
+        JOIN M_Akun ak ON ak.id_akun = s.id_akun
+        JOIN M_Role r ON r.id_role = ak.id_role
+        JOIN M_Anggota a ON a.id_perisai = ak.id_perisai
+        LEFT JOIN T_Kepengurusan k ON k.id_kepengurusan = (
+          SELECT k2.id_kepengurusan
+          FROM T_Kepengurusan k2
+          WHERE k2.id_perisai = a.id_perisai AND k2.status = 'aktif'
+          ORDER BY k2.id_kepengurusan DESC
+          LIMIT 1
+        )
+        LEFT JOIN M_Departemen d ON d.id_departemen = k.id_departemen
+        LEFT JOIN M_Jabatan j ON j.id_jabatan = k.id_jabatan
+        WHERE s.token = ?
+        LIMIT 1`,
+        [token]
+      );
+    }
 
     const row = rows[0];
     if (!row) {

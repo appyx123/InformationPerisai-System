@@ -2,6 +2,7 @@
 
 import { eq } from "drizzle-orm";
 import db, { mAkun, mAnggota, mRole, tSesi } from "@/lib/db";
+import { syncCmsRolesForAccounts } from "@/features/roles/sync-role";
 import { getSession, clearSessionMemoryCache, hashPassword } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -11,6 +12,16 @@ import { revalidatePath } from "next/cache";
 
 async function findRoleByName(roleName: string) {
   const target = roleName.trim().toLowerCase();
+  try {
+    const cmsRoles = await db
+      .select({ idRole: mRole.idRole, namaRole: mRole.namaRole })
+      .from(mRole)
+      .where(eq(mRole.modul, "cms"));
+    const found = cmsRoles.find((r) => r.namaRole.trim().toLowerCase() === target);
+    if (found) return found;
+  } catch {
+    // Fallback bila DB lokal belum memiliki kolom modul
+  }
   const roles = await db
     .select({ idRole: mRole.idRole, namaRole: mRole.namaRole })
     .from(mRole);
@@ -92,6 +103,15 @@ export async function createUserAction(data: UserInput): Promise<ActionResponse>
       })
       .returning();
 
+    if (akun) {
+      await syncCmsRolesForAccounts({
+        idAkunList: [akun.idAkun],
+        newCmsRoleId: roleRecord.idRole,
+        actorIdPerisai: session.user.id,
+        now,
+      });
+    }
+
     if (activeFlag === 0 && akun) {
       await db.delete(tSesi).where(eq(tSesi.idAkun, akun.idAkun));
     }
@@ -166,6 +186,13 @@ export async function updateUserAction(id: string, data: UserInput): Promise<Act
         updatedAt: now,
       })
       .where(eq(mAkun.idPerisai, id));
+
+    await syncCmsRolesForAccounts({
+      idAkunList: [existingAkun.idAkun],
+      newCmsRoleId: roleRecord.idRole,
+      actorIdPerisai: session.user.id,
+      now,
+    });
 
     // Cabut sesi aktif jika akun dinonaktifkan atau kata sandi direset
     if (activeFlag === 0 || nextPasswordHash) {

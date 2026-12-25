@@ -6,6 +6,7 @@ import {
   real,
   index,
   uniqueIndex,
+  primaryKey,
 } from "drizzle-orm/sqlite-core";
 
 // ========================================================
@@ -107,6 +108,7 @@ export const mRole = sqliteTable("M_Role", {
   label: text("label").notNull(),
   deskripsi: text("deskripsi"),
   permissions: text("permissions").default("[]"),
+  modul: text("modul").notNull().default("cms"),
   isSystem: integer("is_system", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at")
     .notNull()
@@ -190,6 +192,28 @@ export const mAkun = sqliteTable("M_Akun", {
     .notNull()
     .default(sql`(unixepoch())`),
 });
+
+export const tAkunRole = sqliteTable(
+  "T_Akun_Role",
+  {
+    idAkun: integer("id_akun")
+      .notNull()
+      .references(() => mAkun.idAkun, { onDelete: "cascade" }),
+    idRole: integer("id_role")
+      .notNull()
+      .references(() => mRole.idRole, { onDelete: "cascade" }),
+    ditetapkanOleh: text("ditetapkan_oleh").references(() => mAnggota.idPerisai, {
+      onDelete: "set null",
+    }),
+    createdAt: integer("created_at")
+      .notNull()
+      .default(sql`(unixepoch())`),
+  },
+  (table) => [
+    primaryKey({ columns: [table.idAkun, table.idRole] }),
+    index("idx_t_akun_role_role").on(table.idRole),
+  ]
+);
 
 export const tSesi = sqliteTable(
   "T_Sesi",
@@ -582,6 +606,7 @@ export const mPeriodeRelations = relations(mPeriode, ({ many }) => ({
 
 export const mRoleRelations = relations(mRole, ({ many }) => ({
   akun: many(mAkun),
+  akunRoles: many(tAkunRole),
 }));
 
 export const mAnggotaRelations = relations(mAnggota, ({ one, many }) => ({
@@ -610,7 +635,19 @@ export const mAkunRelations = relations(mAkun, ({ one, many }) => ({
     fields: [mAkun.idRole],
     references: [mRole.idRole],
   }),
+  akunRoles: many(tAkunRole),
   sesi: many(tSesi),
+}));
+
+export const tAkunRoleRelations = relations(tAkunRole, ({ one }) => ({
+  akun: one(mAkun, {
+    fields: [tAkunRole.idAkun],
+    references: [mAkun.idAkun],
+  }),
+  role: one(mRole, {
+    fields: [tAkunRole.idRole],
+    references: [mRole.idRole],
+  }),
 }));
 
 export const tSesiRelations = relations(tSesi, ({ one }) => ({

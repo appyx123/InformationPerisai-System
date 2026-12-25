@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { eq, or } from "drizzle-orm";
-import db, { mAnggota, mAkun } from "@/lib/db";
+import db, { mAnggota, mAkun, queryRead } from "@/lib/db";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
@@ -180,13 +180,32 @@ export async function POST(request: Request) {
         userAgent,
       });
 
+      // Ambil role CMS efektif dari T_Akun_Role (fallback ke M_Akun.id_role)
+      let effectiveRoleName = anggota.akun.role?.namaRole || "EDITOR";
+      try {
+        const cmsRoleRows = await queryRead<{ nama_role: string }>(
+          `SELECT r.nama_role
+           FROM T_Akun_Role ar
+           JOIN M_Role r ON r.id_role = ar.id_role
+           WHERE ar.id_akun = ? AND r.modul = 'cms'
+           ORDER BY r.id_role ASC
+           LIMIT 1`,
+          [anggota.akun.idAkun]
+        );
+        if (cmsRoleRows[0]?.nama_role) {
+          effectiveRoleName = cmsRoleRows[0].nama_role;
+        }
+      } catch {
+        // Fallback ke M_Akun.id_role bila DB lokal belum memiliki T_Akun_Role
+      }
+
       const response = NextResponse.json({
         success: true,
         user: {
           id: anggota.idPerisai,
           name: anggota.namaLengkap,
           email: anggota.email,
-          role: anggota.akun.role?.namaRole || "EDITOR",
+          role: effectiveRoleName,
         },
       });
 
