@@ -5,6 +5,17 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/*": ["./node_modules/@libsql/**/web.*"],
   },
+  outputFileTracingExcludes: {
+    "/*": [
+      "./node_modules/sharp/**/*",
+      "./node_modules/@img/**/*",
+      "./node_modules/better-sqlite3/**/*",
+      "./node_modules/wrangler/**/*",
+      "./node_modules/esbuild/**/*",
+      "./node_modules/typescript/**/*",
+      "./psdm-db.db",
+    ],
+  },
   images: {
     // Di Cloudflare Workers tiap /_next/image memakai 1 request Worker (kuota gratis 100rb/hari)
     // dan tidak ada optimizer bawaan. Gambar sudah dikompres saat unggah / berformat webp,

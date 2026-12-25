@@ -19,27 +19,26 @@
     "@aws-sdk/client-s3": "^3.1150.0",
     "@libsql/client": "^0.18.0",
     "@opennextjs/cloudflare": "^1.20.11",
-    "@tailwindcss/postcss": "^4.3.3",
-    "@types/sanitize-html": "^2.16.2",
-    "better-sqlite3": "^12.11.1",
-    "cloudflare": "^4.4.1",
     "drizzle-orm": "^0.45.4",
     "next": "^16.3.8",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "sanitize-html": "^2.18.0",
-    "tailwindcss": "^4.3.3",
-    "wrangler": "^4.150.0",
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/sanitize-html": "^2.16.2",
+    "better-sqlite3": "^12.11.1",
     "eslint": "^9",
-    "eslint-config-next": "^16.3.8",
+    "eslint-config-next": "16.3.8",
+    "tailwindcss": "^4.3.3",
     "tsx": "^4.19.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "^4.150.0"
   }
 }
