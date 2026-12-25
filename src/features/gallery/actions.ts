@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { tMedia } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { storage } from "@/lib/storage";
@@ -15,11 +16,15 @@ export async function deleteMediaAction(id: string): Promise<ActionResponse> {
   }
 
   try {
-    const media = await prisma.tMedia.findUnique({ where: { idMedia: id } });
+    const [media] = await db
+      .select()
+      .from(tMedia)
+      .where(eq(tMedia.idMedia, id))
+      .limit(1);
     if (!media) return { success: false, message: "Media tidak ditemukan." };
 
     await storage.delete(media.kunciPenyimpanan);
-    await prisma.tMedia.delete({ where: { idMedia: id } });
+    await db.delete(tMedia).where(eq(tMedia.idMedia, id));
 
     await writeAuditLog({
       userId: session.user.id,

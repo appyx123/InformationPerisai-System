@@ -2,7 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  serverExternalPackages: ["@prisma/client", ".prisma/client"],
+  outputFileTracingIncludes: {
+    "/*": ["./node_modules/@libsql/**/web.*"],
+  },
   images: {
     // Di Cloudflare Workers tiap /_next/image memakai 1 request Worker (kuota gratis 100rb/hari)
     // dan tidak ada optimizer bawaan. Gambar sudah dikompres saat unggah / berformat webp,

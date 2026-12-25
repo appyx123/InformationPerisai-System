@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import prisma from "@/lib/db";
+import { queryRead } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -24,9 +24,9 @@ export async function GET() {
   );
 
   try {
-    const rawResult = await prisma.$queryRaw<Array<{ ping: number; server_time: string }>>`
-      SELECT 1 as ping, datetime('now') as server_time;
-    `;
+    const rawResult = await queryRead<{ ping: number; server_time: string }>(
+      `SELECT 1 as ping, datetime('now') as server_time`
+    );
     dbServerTime = rawResult[0]?.server_time || null;
   } catch (err) {
     dbStatus = "unreachable";

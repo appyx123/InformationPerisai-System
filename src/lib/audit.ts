@@ -1,4 +1,4 @@
-import prisma, { queryRead } from "./db";
+import db, { queryRead, tAuditLog } from "./db";
 import { getSession } from "./auth";
 
 export interface AuditLogPayload {
@@ -65,17 +65,15 @@ export async function writeAuditLog(payload: AuditLogPayload): Promise<void> {
     const detailsString =
       Object.keys(detailsObj).length > 0 ? JSON.stringify(detailsObj) : null;
 
-    await prisma.tAuditLog.create({
-      data: {
-        idAkun,
-        aksi: payload.action,
-        entitas: payload.resource,
-        idEntitas: payload.resourceId || null,
-        dataBaru: detailsString,
-        ipAddress: payload.ipAddress || null,
-        userAgent: payload.userAgent || null,
-        createdAt: Math.floor(Date.now() / 1000),
-      },
+    await db.insert(tAuditLog).values({
+      idAkun,
+      aksi: payload.action,
+      entitas: payload.resource,
+      idEntitas: payload.resourceId || null,
+      dataBaru: detailsString,
+      ipAddress: payload.ipAddress || null,
+      userAgent: payload.userAgent || null,
+      createdAt: Math.floor(Date.now() / 1000),
     });
   } catch (error) {
     console.error("Gagal mencatat audit log:", error);

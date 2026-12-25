@@ -1,6 +1,6 @@
 "use server";
 
-import prisma from "@/lib/db";
+import db, { tPengaturan } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -17,15 +17,25 @@ export async function updateSettingsAction(
 
   try {
     const now = Math.floor(Date.now() / 1000);
-    await prisma.$transaction(
-      settings.map((item) =>
-        prisma.tPengaturan.upsert({
-          where: { kunci: item.key },
-          update: { nilai: item.value, diperbaruiOleh: session.user.id, updatedAt: now },
-          create: { kunci: item.key, nilai: item.value, tipe: "string", diperbaruiOleh: session.user.id, updatedAt: now },
+    for (const item of settings) {
+      await db
+        .insert(tPengaturan)
+        .values({
+          kunci: item.key,
+          nilai: item.value,
+          tipe: "string",
+          diperbaruiOleh: session.user.id,
+          updatedAt: now,
         })
-      )
-    );
+        .onConflictDoUpdate({
+          target: tPengaturan.kunci,
+          set: {
+            nilai: item.value,
+            diperbaruiOleh: session.user.id,
+            updatedAt: now,
+          },
+        });
+    }
 
     await writeAuditLog({
       userId: session.user.id,

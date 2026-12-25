@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, tKompetisi, type SqlArg } from "@/lib/db";
 import { normalizeMediaUrl } from "@/lib/media-url";
 
 export async function getAdminOpportunities({
@@ -70,9 +71,11 @@ export async function getAdminOpportunityById(id: string) {
   const idNum = parseInt(id, 10);
   if (isNaN(idNum)) return null;
 
-  const op = await prisma.tKompetisi.findUnique({
-    where: { idKompetisi: idNum },
-  });
+  const [op] = await db
+    .select()
+    .from(tKompetisi)
+    .where(eq(tKompetisi.idKompetisi, idNum))
+    .limit(1);
 
   if (!op) return null;
 

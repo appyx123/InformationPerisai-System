@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { tKompetisi } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { slugify, generateUniqueSlug } from "@/lib/slug";
@@ -28,8 +29,9 @@ export async function createOpportunityAction(data: OpportunityInput): Promise<A
       ? Math.floor(new Date(parsed.data.deadlineAt).getTime() / 1000)
       : null;
 
-    const opp = await prisma.tKompetisi.create({
-      data: {
+    const [opp] = await db
+      .insert(tKompetisi)
+      .values({
         namaKompetisi: parsed.data.title,
         slug,
         penyelenggara: parsed.data.organizer,
@@ -45,8 +47,8 @@ export async function createOpportunityAction(data: OpportunityInput): Promise<A
         diperbaruiOleh: session.user.id,
         createdAt: now,
         updatedAt: now,
-      },
-    });
+      })
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -85,7 +87,11 @@ export async function updateOpportunityAction(id: string, data: OpportunityInput
   }
 
   try {
-    const existing = await prisma.tKompetisi.findUnique({ where: { idKompetisi: idNum } });
+    const [existing] = await db
+      .select()
+      .from(tKompetisi)
+      .where(eq(tKompetisi.idKompetisi, idNum))
+      .limit(1);
     if (!existing) {
       return { success: false, message: "Peluang tidak ditemukan." };
     }
@@ -97,9 +103,9 @@ export async function updateOpportunityAction(id: string, data: OpportunityInput
       ? Math.floor(new Date(parsed.data.deadlineAt).getTime() / 1000)
       : null;
 
-    const updated = await prisma.tKompetisi.update({
-      where: { idKompetisi: idNum },
-      data: {
+    const [updated] = await db
+      .update(tKompetisi)
+      .set({
         namaKompetisi: parsed.data.title,
         slug,
         penyelenggara: parsed.data.organizer,
@@ -112,8 +118,9 @@ export async function updateOpportunityAction(id: string, data: OpportunityInput
         linkPoster: parsed.data.coverImageUrl || null,
         diperbaruiOleh: session.user.id,
         updatedAt: now,
-      },
-    });
+      })
+      .where(eq(tKompetisi.idKompetisi, idNum))
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -148,8 +155,12 @@ export async function deleteOpportunityAction(id: string): Promise<ActionRespons
   }
 
   try {
-    const existing = await prisma.tKompetisi.findUnique({ where: { idKompetisi: idNum } });
-    await prisma.tKompetisi.delete({ where: { idKompetisi: idNum } });
+    const [existing] = await db
+      .select()
+      .from(tKompetisi)
+      .where(eq(tKompetisi.idKompetisi, idNum))
+      .limit(1);
+    await db.delete(tKompetisi).where(eq(tKompetisi.idKompetisi, idNum));
     await writeAuditLog({
       userId: session.user.id,
       action: "DELETE_OPPORTUNITY",

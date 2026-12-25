@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, tProker, type SqlArg } from "@/lib/db";
 
 export async function getAdminWorkPrograms({
   page = 1,
@@ -97,9 +98,9 @@ export async function getAdminWorkProgramById(id: string) {
   const idNum = parseInt(id, 10);
   if (isNaN(idNum)) return null;
 
-  const p = await prisma.tProker.findUnique({
-    where: { idProker: idNum },
-    include: {
+  const p = await db.query.tProker.findFirst({
+    where: eq(tProker.idProker, idNum),
+    with: {
       departemen: true,
       penanggungJawab: true,
     },

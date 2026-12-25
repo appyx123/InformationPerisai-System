@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, tBerita, type SqlArg } from "@/lib/db";
 import { normalizeMediaUrl } from "@/lib/media-url";
 
 export async function getAdminPosts({ page = 1, pageSize = 8, search = "" } = {}) {
@@ -67,10 +68,10 @@ export async function getAdminPostById(id: string) {
   const numId = parseInt(id, 10);
   if (isNaN(numId)) return null;
 
-  const p = await prisma.tBerita.findUnique({
-    where: { idBerita: numId },
-    include: {
-      departemen: { select: { namaDepartemen: true } },
+  const p = await db.query.tBerita.findFirst({
+    where: eq(tBerita.idBerita, numId),
+    with: {
+      departemen: { columns: { namaDepartemen: true } },
     },
   });
 

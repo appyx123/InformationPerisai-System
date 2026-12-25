@@ -1,9 +1,11 @@
-import prisma from "@/lib/db";
+import { asc } from "drizzle-orm";
+import db, { tPengaturan } from "@/lib/db";
 
 export async function getAdminSettings() {
-  const rows = await prisma.tPengaturan.findMany({
-    orderBy: { kunci: "asc" },
-  });
+  const rows = await db
+    .select()
+    .from(tPengaturan)
+    .orderBy(asc(tPengaturan.kunci));
   return rows.map((r) => ({
     key: r.kunci,
     value: r.nilai,

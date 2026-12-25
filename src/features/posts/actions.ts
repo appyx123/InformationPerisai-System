@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { tBerita } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { slugify, generateUniqueSlug } from "@/lib/slug";
@@ -25,8 +26,9 @@ export async function createPostAction(data: PostInput): Promise<ActionResponse>
   try {
     const now = Math.floor(Date.now() / 1000);
     const isPub = parsed.data.status.toLowerCase() === "published";
-    const post = await prisma.tBerita.create({
-      data: {
+    const [post] = await db
+      .insert(tBerita)
+      .values({
         judul: parsed.data.title,
         slug,
         kategori: parsed.data.category || "Berita",
@@ -40,8 +42,8 @@ export async function createPostAction(data: PostInput): Promise<ActionResponse>
         tanggalPublish: isPub ? now : null,
         createdAt: now,
         updatedAt: now,
-      },
-    });
+      })
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -78,7 +80,11 @@ export async function updatePostAction(id: string, data: PostInput): Promise<Act
   if (isNaN(numId)) return { success: false, message: "ID postingan tidak valid." };
 
   try {
-    const existing = await prisma.tBerita.findUnique({ where: { idBerita: numId } });
+    const [existing] = await db
+      .select()
+      .from(tBerita)
+      .where(eq(tBerita.idBerita, numId))
+      .limit(1);
     if (!existing) return { success: false, message: "Postingan tidak ditemukan." };
 
     const now = Math.floor(Date.now() / 1000);
@@ -87,9 +93,9 @@ export async function updatePostAction(id: string, data: PostInput): Promise<Act
     const isPub = parsed.data.status.toLowerCase() === "published";
     const publishedAt = isPub ? (existing.tanggalPublish ?? now) : null;
 
-    const updated = await prisma.tBerita.update({
-      where: { idBerita: numId },
-      data: {
+    const [updated] = await db
+      .update(tBerita)
+      .set({
         judul: parsed.data.title,
         slug,
         kategori: parsed.data.category || existing.kategori || "Berita",
@@ -101,8 +107,9 @@ export async function updatePostAction(id: string, data: PostInput): Promise<Act
         tanggalPublish: publishedAt,
         diperbaruiOleh: session.user.id,
         updatedAt: now,
-      },
-    });
+      })
+      .where(eq(tBerita.idBerita, numId))
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -135,8 +142,12 @@ export async function deletePostAction(id: string): Promise<ActionResponse> {
   if (isNaN(numId)) return { success: false, message: "ID postingan tidak valid." };
 
   try {
-    const existing = await prisma.tBerita.findUnique({ where: { idBerita: numId } });
-    await prisma.tBerita.delete({ where: { idBerita: numId } });
+    const [existing] = await db
+      .select()
+      .from(tBerita)
+      .where(eq(tBerita.idBerita, numId))
+      .limit(1);
+    await db.delete(tBerita).where(eq(tBerita.idBerita, numId));
     await writeAuditLog({
       userId: session.user.id,
       action: "DELETE_POST",

@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { mDepartemen } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { slugify, generateUniqueSlug } from "@/lib/slug";
@@ -24,8 +25,9 @@ export async function createDepartmentAction(data: DepartmentInput): Promise<Act
 
   try {
     const now = Math.floor(Date.now() / 1000);
-    const dept = await prisma.mDepartemen.create({
-      data: {
+    const [dept] = await db
+      .insert(mDepartemen)
+      .values({
         namaDepartemen: parsed.data.name,
         singkatan: parsed.data.code?.toUpperCase() || parsed.data.name.slice(0, 5).toUpperCase(),
         slug,
@@ -38,8 +40,8 @@ export async function createDepartmentAction(data: DepartmentInput): Promise<Act
         isActive: 1,
         createdAt: now,
         updatedAt: now,
-      },
-    });
+      })
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -75,9 +77,9 @@ export async function updateDepartmentAction(id: string, data: DepartmentInput):
     const slug = await generateUniqueSlug("mDepartemen", parsed.data.slug || parsed.data.name, idNum);
     const now = Math.floor(Date.now() / 1000);
 
-    const updated = await prisma.mDepartemen.update({
-      where: { idDepartemen: idNum },
-      data: {
+    const [updated] = await db
+      .update(mDepartemen)
+      .set({
         namaDepartemen: parsed.data.name,
         singkatan: parsed.data.code?.toUpperCase() || parsed.data.name.slice(0, 5).toUpperCase(),
         slug,
@@ -88,8 +90,13 @@ export async function updateDepartmentAction(id: string, data: DepartmentInput):
         fotoGrup: parsed.data.logoUrl || null,
         urutan: parsed.data.orderIndex ?? 0,
         updatedAt: now,
-      },
-    });
+      })
+      .where(eq(mDepartemen.idDepartemen, idNum))
+      .returning();
+
+    if (!updated) {
+      return { success: false, message: "Departemen tidak ditemukan." };
+    }
 
     await writeAuditLog({
       userId: session.user.id,
@@ -119,10 +126,10 @@ export async function deleteDepartmentAction(id: string): Promise<ActionResponse
   try {
     const now = Math.floor(Date.now() / 1000);
     // Nonaktifkan departemen daripada menghapus relasi
-    await prisma.mDepartemen.update({
-      where: { idDepartemen: idNum },
-      data: { isActive: 0, updatedAt: now },
-    });
+    await db
+      .update(mDepartemen)
+      .set({ isActive: 0, updatedAt: now })
+      .where(eq(mDepartemen.idDepartemen, idNum));
 
     await writeAuditLog({
       userId: session.user.id,

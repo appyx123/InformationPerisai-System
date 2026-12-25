@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { tPesanMasuk } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -33,8 +34,9 @@ export async function sendContactMessageAction(data: ContactInput): Promise<Acti
 
 
   try {
-    const message = await prisma.tPesanMasuk.create({
-      data: {
+    const [message] = await db
+      .insert(tPesanMasuk)
+      .values({
         namaPengirim: parsed.data.name,
         email: parsed.data.email,
         noWa: parsed.data.phone || null,
@@ -42,8 +44,8 @@ export async function sendContactMessageAction(data: ContactInput): Promise<Acti
         subjek: parsed.data.subject,
         isiPesan: parsed.data.message,
         createdAt: Math.floor(Date.now() / 1000),
-      },
-    });
+      })
+      .returning();
 
     return {
       success: true,
@@ -65,10 +67,10 @@ export async function markAsReadAction(id: string): Promise<ActionResponse> {
   if (isNaN(numId)) return { success: false, message: "ID pesan tidak valid." };
 
   try {
-    await prisma.tPesanMasuk.update({
-      where: { idPesan: numId },
-      data: { isRead: 1 },
-    });
+    await db
+      .update(tPesanMasuk)
+      .set({ isRead: 1 })
+      .where(eq(tPesanMasuk.idPesan, numId));
 
     revalidatePath("/admin", "layout");
     revalidatePath("/admin/inbox");
@@ -88,7 +90,7 @@ export async function deleteMessageAction(id: string): Promise<ActionResponse> {
   if (isNaN(numId)) return { success: false, message: "ID pesan tidak valid." };
 
   try {
-    await prisma.tPesanMasuk.delete({ where: { idPesan: numId } });
+    await db.delete(tPesanMasuk).where(eq(tPesanMasuk.idPesan, numId));
     await writeAuditLog({
       userId: session.user.id,
       action: "DELETE_INBOX_MESSAGE",

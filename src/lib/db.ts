@@ -1,24 +1,32 @@
 /**
- * db.ts — Prisma Client Singleton (Edge-safe)
+ * db.ts — Drizzle ORM + @libsql/client/web (Edge-safe, zero WASM, zero async-mutex)
  *
- * Strategi inisialisasi:
- * - PRODUCTION / EDGE (Cloudflare Workers): @prisma/adapter-libsql (pure web, zero native C++)
- *   Turso URL & token dibaca dari environment variables (wrangler secrets).
- * - DEVELOPMENT / LOCAL: Gunakan LibSQL jika TURSO_DATABASE_URL tersedia,
- *   atau better-sqlite3 secara dinamis di dalam blok else (dev only).
+ * Strategi inisialisasi (mengikuti arsitektur PSDM-PORTAL):
+ * - PRODUCTION / EDGE (Cloudflare Workers) atau saat TURSO_DATABASE_URL tersedia:
+ *   `createClient` dari `@libsql/client/web` + `drizzle(client, { schema })`
+ *   dengan isolate-level cache keyed by `${url}:${authToken || ''}`.
+ * - DEVELOPMENT / TEST LOKAL (Node.js tanpa TURSO_DATABASE_URL):
+ *   Fallback dinamis `better-sqlite3` + `drizzle-orm/better-sqlite3` (hanya di-load
+ *   di runtime Node.js via dynamic require agar tidak pernah masuk bundle Workers).
  *
  * ⚠️ TIDAK ADA credentials yang di-hardcode di file ini.
  */
 
-import type { PrismaClient } from "@prisma/client";
-import { PrismaLibSql } from "@prisma/adapter-libsql/web";
+import { createClient, type Client } from "@libsql/client/web";
+import { drizzle, type LibSQLDatabase } from "drizzle-orm/libsql";
+import * as schema from "@/db/schema";
 
-const globalForPrisma = globalThis as unknown as {
-  prisma: PrismaClient | undefined;
-};
+export type AppDatabase = LibSQLDatabase<typeof schema>;
 
-const CF_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
-const perRequestPrisma = new WeakMap<object, PrismaClient>();
+let cachedLibSql: {
+  key: string;
+  client: Client;
+  instance: AppDatabase;
+} | null = null;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let cachedLocalSqlite: { path: string; raw: any; instance: AppDatabase } | null =
+  null;
 
 function isCloudflareWorkersRuntime(): boolean {
   return (
@@ -28,118 +36,107 @@ function isCloudflareWorkersRuntime(): boolean {
   );
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let ClientConstructor: any;
-
-function getPrismaClientClass(): any {
-  if (ClientConstructor) return ClientConstructor;
-
-  // Cloudflare Workers (workerd) mendefinisikan WebSocketPair di globalThis dan melarang WebAssembly.Module() runtime.
-  // Oleh karena itu, di Cloudflare Workers wajib menggunakan @prisma/client/edge (pre-compiled WASM).
-  // Di Node.js (test suite, local development, dll.), gunakan @prisma/client standar.
-  if (isCloudflareWorkersRuntime()) {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    ClientConstructor = require("@prisma/client/edge").PrismaClient;
-  } else {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    ClientConstructor = require("@prisma/client").PrismaClient;
-  }
-
-  return ClientConstructor;
-}
-
-function createPrismaClient(): PrismaClient {
-  const isProduction = process.env.NODE_ENV === "production";
-  const tursoUrl =
+function resolveTursoConfig(): { url: string; authToken?: string } | null {
+  const url =
     process.env.TURSO_DATABASE_URL ||
-    (process.env.DATABASE_URL?.startsWith("libsql://")
+    (process.env.DATABASE_URL?.startsWith("libsql://") ||
+    process.env.DATABASE_URL?.startsWith("https://")
       ? process.env.DATABASE_URL
       : undefined);
 
-  const PrismaClientClass = getPrismaClientClass();
+  if (!url) return null;
+  return {
+    url,
+    authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+  };
+}
 
-  // Jika di production atau ada URL Turso, gunakan adapter LibSQL Web (Edge-safe)
-  if (isProduction || tursoUrl) {
-    if (!tursoUrl && isProduction) {
+function getLocalSqliteConnection(): {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  raw: any;
+  instance: AppDatabase;
+} {
+  const dbPath = (process.env.DATABASE_URL || "file:./psdm-db.db").replace(
+    /^file:/,
+    ""
+  );
+
+  if (cachedLocalSqlite && cachedLocalSqlite.path === dbPath) {
+    return {
+      raw: cachedLocalSqlite.raw,
+      instance: cachedLocalSqlite.instance,
+    };
+  }
+
+  // Dynamic require agar webpack/OpenNext TIDAK membundle better-sqlite3 ke Workers
+  const req = eval("require") as NodeRequire;
+  const Database = req("better-sqlite3");
+  const { drizzle: drizzleSqlite } = req("drizzle-orm/better-sqlite3");
+
+  const raw = new Database(dbPath);
+  const instance = drizzleSqlite(raw, { schema }) as unknown as AppDatabase;
+  cachedLocalSqlite = { path: dbPath, raw, instance };
+  return { raw, instance };
+}
+
+/**
+ * Mengembalikan instance Drizzle ORM yang edge-safe.
+ * - Menggunakan `@libsql/client/web` dengan isolate-level cache bila Turso dikonfigurasi
+ *   atau berjalan di production/Workers.
+ * - Fallback otomatis ke `better-sqlite3` untuk dev/test lokal di Node.js.
+ */
+export function getDb(): AppDatabase {
+  const turso = resolveTursoConfig();
+  const isProdOrEdge =
+    process.env.NODE_ENV === "production" || isCloudflareWorkersRuntime();
+
+  if (turso || isProdOrEdge) {
+    const url =
+      turso?.url || "libsql://perisai-dev-psdm.aws-ap-northeast-1.turso.io";
+    const authToken = turso?.authToken;
+
+    if (!turso && isProdOrEdge) {
       console.warn(
-        "[db] Peringatan: TURSO_DATABASE_URL tidak terdeteksi saat build time. Menggunakan fallback adapter agar proses build tidak terhenti."
+        "[db] Peringatan: TURSO_DATABASE_URL tidak terdeteksi saat build time. Menggunakan fallback URL agar proses build tidak terhenti."
       );
     }
 
-    const adapter = new PrismaLibSql({
-      url: tursoUrl || "libsql://perisai-dev-psdm.aws-ap-northeast-1.turso.io",
-      authToken: process.env.TURSO_AUTH_TOKEN || undefined,
-    });
-
-    return new PrismaClientClass({
-      adapter,
-      log: isProduction ? ["error"] : ["error", "warn"],
-    });
-  }
-
-  // Development / Local SQLite: dynamic require agar TIDAK di-bundle ke Cloudflare Workers
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { PrismaBetterSqlite3 } = require("@prisma/adapter-better-sqlite3");
-    const dbPath = (process.env.DATABASE_URL || "file:./psdm-db.db").replace(
-      /^file:/,
-      ""
-    );
-    const adapter = new PrismaBetterSqlite3({ url: dbPath });
-
-    return new PrismaClientClass({
-      adapter,
-      log: ["error", "warn"],
-    });
-  } catch (error) {
-    console.warn(
-      "[db] Fallback better-sqlite3 gagal di lingkungan lokal, mencoba LibSQL adapter:",
-      error
-    );
-    const adapter = new PrismaLibSql({
-      url: process.env.DATABASE_URL || "file:./psdm-db.db",
-    });
-    return new PrismaClientClass({ adapter, log: ["error", "warn"] });
-  }
-}
-
-// Di Cloudflare Workers, JANGAN berbagi 1 PrismaClient/PrismaLibSql lintas request:
-// @prisma/adapter-libsql memakai Mutex internal sehingga request yang batal/timeout
-// bisa menyebabkan deadlock/cross-request I/O (Cloudflare error 1101).
-// Kita isolasi 1 PrismaClient per ExecutionContext (WeakMap) sementara WASM compiler
-// tetap di-cache global oleh @prisma/client/edge.
-function getDbInstance(): PrismaClient {
-  if (isCloudflareWorkersRuntime()) {
-    const cfContext = (
-      globalThis as unknown as Record<symbol, { ctx?: object } | undefined>
-    )[CF_CONTEXT_SYMBOL];
-    const reqKey = cfContext?.ctx;
-    if (reqKey && typeof reqKey === "object") {
-      let reqClient = perRequestPrisma.get(reqKey);
-      if (!reqClient) {
-        reqClient = createPrismaClient();
-        perRequestPrisma.set(reqKey, reqClient);
-      }
-      return reqClient;
+    const cacheKey = `${url}:${authToken || ""}`;
+    if (cachedLibSql && cachedLibSql.key === cacheKey) {
+      return cachedLibSql.instance;
     }
-    return createPrismaClient();
+
+    const client = createClient({ url, authToken });
+    const instance = drizzle(client, { schema });
+    cachedLibSql = { key: cacheKey, client, instance };
+    return instance;
   }
 
-  if (globalForPrisma.prisma) {
-    return globalForPrisma.prisma;
-  }
-  const client = createPrismaClient();
-  globalForPrisma.prisma = client;
-  return client;
+  return getLocalSqliteConnection().instance;
 }
 
-export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+/**
+ * Mengembalikan raw `@libsql/client/web` Client (untuk kebutuhan query raw jika diperlukan).
+ * Mengembalikan null bila berjalan dalam mode SQLite lokal (better-sqlite3).
+ */
+export function getRawClient(): Client | null {
+  const turso = resolveTursoConfig();
+  if (!turso) return null;
+  getDb();
+  return cachedLibSql?.client ?? null;
+}
+
+/**
+ * Proxy Drizzle DB agar consumer cukup mengimpor `db` secara statis
+ * sementara inisialisasi & cache tetap lazy per runtime/env.
+ */
+export const db: AppDatabase = new Proxy({} as AppDatabase, {
   get(_target, prop) {
-    const client = getDbInstance();
+    const instance = getDb();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const val = (client as any)[prop];
+    const val = (instance as any)[prop];
     if (typeof val === "function") {
-      return val.bind(client);
+      return val.bind(instance);
     }
     return val;
   },
@@ -192,29 +189,30 @@ function decodeHranaValue(cell: HranaValue | null | undefined): unknown {
 }
 
 function getTursoHttpEndpoint(): { url: string; authToken?: string } | null {
-  const raw =
-    process.env.TURSO_DATABASE_URL ||
-    (process.env.DATABASE_URL?.startsWith("libsql://") ||
-    process.env.DATABASE_URL?.startsWith("https://")
-      ? process.env.DATABASE_URL
-      : undefined);
+  const turso = resolveTursoConfig();
+  if (!turso) return null;
 
-  if (!raw) return null;
-
-  const base = raw.replace(/^libsql:\/\//i, "https://").replace(/\/+$/, "");
+  const base = turso.url
+    .replace(/^libsql:\/\//i, "https://")
+    .replace(/\/+$/, "");
   return {
     url: `${base}/v2/pipeline`,
-    authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+    authToken: turso.authToken,
   };
+}
+
+function normalizeLocalSqliteArg(v: SqlArg): string | number | bigint | null {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  return v;
 }
 
 /**
  * Eksekusi satu atau banyak query SELECT dalam SATU HTTP request pipeline ke Turso
- * (`POST /v2/pipeline`) — tanpa handshake ekstra dan tanpa async-mutex internal
- * `@prisma/adapter-libsql` yang memaksa Promise.all() berjalan sekuensial satu per satu.
+ * (`POST /v2/pipeline`).
  *
  * Di lingkungan lokal SQLite (tanpa TURSO_DATABASE_URL), fallback otomatis ke
- * `prisma.$queryRawUnsafe`.
+ * `better-sqlite3` `prepare().all()`.
  */
 export async function batchRead(
   statements: ReadStatement[]
@@ -251,7 +249,9 @@ export async function batchRead(
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
-      throw new Error(`Turso pipeline HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      throw new Error(
+        `Turso pipeline HTTP ${res.status}: ${errBody.slice(0, 200)}`
+      );
     }
 
     const payload = (await res.json()) as {
@@ -296,26 +296,24 @@ export async function batchRead(
   }
 
   // Fallback SQLite lokal (better-sqlite3)
-  const db = getDbInstance();
-  return Promise.all(
-    statements.map((stmt) =>
-      db.$queryRawUnsafe<Array<Record<string, unknown>>>(
-        stmt.sql,
-        ...(stmt.args ?? [])
-      )
-    )
-  );
+  const { raw } = getLocalSqliteConnection();
+  return statements.map((stmt) => {
+    const args = (stmt.args ?? []).map(normalizeLocalSqliteArg);
+    const prepared = raw.prepare(stmt.sql);
+    return prepared.all(...args) as Array<Record<string, unknown>>;
+  });
 }
 
 /**
- * Helper 1-statement read cepat melalui pipeline stateless (tanpa mutex Prisma).
+ * Helper 1-statement read cepat melalui pipeline stateless.
  */
 export async function queryRead<T = Record<string, unknown>>(
-  sql: string,
+  sqlStr: string,
   args: SqlArg[] = []
 ): Promise<T[]> {
-  const [rows] = await batchRead([{ sql, args }]);
+  const [rows] = await batchRead([{ sql: sqlStr, args }]);
   return (rows ?? []) as T[];
 }
 
-export default prisma;
+export * from "@/db/schema";
+export default db;

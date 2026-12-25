@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { storage } from "@/lib/storage";
 import { processImageWithMeta } from "@/lib/images";
-import prisma from "@/lib/db";
+import db, { tMedia } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -164,8 +164,9 @@ export async function POST(request: Request) {
 
     // Simpan metadata ke T_Media
     const idMedia = `med-${Date.now()}-${randomSalt}`;
-    const mediaRecord = await prisma.tMedia.create({
-      data: {
+    const [mediaRecord] = await db
+      .insert(tMedia)
+      .values({
         idMedia,
         kunciPenyimpanan: cleanFilename,
         namaBerkas: file.name,
@@ -174,8 +175,8 @@ export async function POST(request: Request) {
         url: uploaded.url,
         diunggahOleh: session.user.id,
         createdAt: Math.floor(Date.now() / 1000),
-      },
-    });
+      })
+      .returning();
 
     return NextResponse.json({
       id: mediaRecord.idMedia,

@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { and, eq } from "drizzle-orm";
+import db, { mAnggota, mFakultas, mJabatan, mJurusan, tKepengurusan } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -33,24 +34,35 @@ async function resolveJurusanId(
   if (!major && !faculty) return null;
 
   const fakultasName = faculty || "Umum";
-  let fakultas = await prisma.mFakultas.findFirst({
-    where: { namaFakultas: fakultasName },
-  });
+  let [fakultas] = await db
+    .select()
+    .from(mFakultas)
+    .where(eq(mFakultas.namaFakultas, fakultasName))
+    .limit(1);
   if (!fakultas) {
-    fakultas = await prisma.mFakultas.create({
-      data: { namaFakultas: fakultasName },
-    });
+    [fakultas] = await db
+      .insert(mFakultas)
+      .values({ namaFakultas: fakultasName })
+      .returning();
   }
 
   if (!major) return null;
 
-  let jurusan = await prisma.mJurusan.findFirst({
-    where: { idFakultas: fakultas.idFakultas, namaJurusan: major },
-  });
+  let [jurusan] = await db
+    .select()
+    .from(mJurusan)
+    .where(
+      and(
+        eq(mJurusan.idFakultas, fakultas.idFakultas),
+        eq(mJurusan.namaJurusan, major)
+      )
+    )
+    .limit(1);
   if (!jurusan) {
-    jurusan = await prisma.mJurusan.create({
-      data: { idFakultas: fakultas.idFakultas, namaJurusan: major },
-    });
+    [jurusan] = await db
+      .insert(mJurusan)
+      .values({ idFakultas: fakultas.idFakultas, namaJurusan: major })
+      .returning();
   }
   return jurusan.idJurusan;
 }
@@ -72,17 +84,20 @@ export async function createMemberAction(data: MemberInput): Promise<ActionRespo
     const { levelHirarki, tier } = inferPositionHierarchy(parsed.data.roleOrTitle);
 
     // Cari atau buat jabatan dengan level hierarki yang akurat
-    let jabatan = await prisma.mJabatan.findFirst({
-      where: { namaJabatan: parsed.data.roleOrTitle.trim() },
-    });
+    let [jabatan] = await db
+      .select()
+      .from(mJabatan)
+      .where(eq(mJabatan.namaJabatan, parsed.data.roleOrTitle.trim()))
+      .limit(1);
     if (!jabatan) {
-      jabatan = await prisma.mJabatan.create({
-        data: {
+      [jabatan] = await db
+        .insert(mJabatan)
+        .values({
           namaJabatan: parsed.data.roleOrTitle.trim(),
           idDepartemen: deptId,
           levelHirarki,
-        },
-      });
+        })
+        .returning();
     }
 
     const idJurusan = await resolveJurusanId(parsed.data.faculty, parsed.data.major);
@@ -92,36 +107,40 @@ export async function createMemberAction(data: MemberInput): Promise<ActionRespo
     const prnId = `PRN${uniqueSuffix}`;
     const cleanNim = (parsed.data.nim || "").trim() || prnId;
 
-    // Jalankan dalam transaksi agar mAnggota dan tKepengurusan tercipta secara atomik
-    const { anggota, kepengurusan } = await prisma.$transaction(async (tx) => {
-      const newAnggota = await tx.mAnggota.create({
-        data: {
-          idPerisai: prnId,
-          namaLengkap: parsed.data.name.trim(),
-          nim: cleanNim,
-          idJurusan,
-          angkatan: new Date().getFullYear(),
-          gen: 11,
-          email: `${prnId.toLowerCase()}@perisai.umi.ac.id`,
-          fotoUrl: parsed.data.avatarUrl || null,
-          status: parsed.data.isActive ? "aktif" : "cuti",
-        },
-      });
+    const [anggota] = await db
+      .insert(mAnggota)
+      .values({
+        idPerisai: prnId,
+        namaLengkap: parsed.data.name.trim(),
+        nim: cleanNim,
+        idJurusan,
+        angkatan: new Date().getFullYear(),
+        gen: 11,
+        email: `${prnId.toLowerCase()}@perisai.umi.ac.id`,
+        fotoUrl: parsed.data.avatarUrl || null,
+        status: parsed.data.isActive ? "aktif" : "cuti",
+      })
+      .returning();
 
-      const newKepengurusan = await tx.tKepengurusan.create({
-        data: {
+    let kepengurusan;
+    try {
+      const [created] = await db
+        .insert(tKepengurusan)
+        .values({
           idPeriode: periodId,
-          idPerisai: newAnggota.idPerisai,
+          idPerisai: anggota.idPerisai,
           idJabatan: jabatan.idJabatan,
           idDepartemen: deptId,
           tier,
           status: parsed.data.isActive ? "aktif" : "cuti",
           urutan: parsed.data.orderIndex ?? 0,
-        },
-      });
-
-      return { anggota: newAnggota, kepengurusan: newKepengurusan };
-    });
+        })
+        .returning();
+      kepengurusan = created;
+    } catch (innerErr) {
+      await db.delete(mAnggota).where(eq(mAnggota.idPerisai, anggota.idPerisai)).catch(() => {});
+      throw innerErr;
+    }
 
     await writeAuditLog({
       userId: session.user.id,
@@ -159,54 +178,59 @@ export async function updateMemberAction(id: string, data: MemberInput): Promise
   if (isNaN(numId)) return { success: false, message: "ID pengurus tidak valid." };
 
   try {
-    const existing = await prisma.tKepengurusan.findUnique({
-      where: { idKepengurusan: numId },
-    });
+    const [existing] = await db
+      .select()
+      .from(tKepengurusan)
+      .where(eq(tKepengurusan.idKepengurusan, numId))
+      .limit(1);
     if (!existing) return { success: false, message: "Data kepengurusan tidak ditemukan." };
 
     const deptId = parsed.data.departmentId ? parseInt(parsed.data.departmentId, 10) : null;
     const periodId = parseInt(parsed.data.periodId, 10) || existing.idPeriode;
     const { levelHirarki, tier } = inferPositionHierarchy(parsed.data.roleOrTitle);
 
-    let jabatan = await prisma.mJabatan.findFirst({
-      where: { namaJabatan: parsed.data.roleOrTitle.trim() },
-    });
+    let [jabatan] = await db
+      .select()
+      .from(mJabatan)
+      .where(eq(mJabatan.namaJabatan, parsed.data.roleOrTitle.trim()))
+      .limit(1);
     if (!jabatan) {
-      jabatan = await prisma.mJabatan.create({
-        data: {
+      [jabatan] = await db
+        .insert(mJabatan)
+        .values({
           namaJabatan: parsed.data.roleOrTitle.trim(),
           idDepartemen: deptId,
           levelHirarki,
-        },
-      });
+        })
+        .returning();
     }
 
     const idJurusan = await resolveJurusanId(parsed.data.faculty, parsed.data.major);
     const cleanNim = (parsed.data.nim || "").trim();
 
-    const [, updated] = await prisma.$transaction([
-      prisma.mAnggota.update({
-        where: { idPerisai: existing.idPerisai },
-        data: {
-          namaLengkap: parsed.data.name.trim(),
-          ...(cleanNim && cleanNim !== "-" ? { nim: cleanNim } : {}),
-          ...(idJurusan !== null ? { idJurusan } : {}),
-          fotoUrl: parsed.data.avatarUrl || null,
-          status: parsed.data.isActive ? "aktif" : "cuti",
-        },
-      }),
-      prisma.tKepengurusan.update({
-        where: { idKepengurusan: numId },
-        data: {
-          idJabatan: jabatan.idJabatan,
-          idDepartemen: deptId,
-          idPeriode: periodId,
-          tier,
-          status: parsed.data.isActive ? "aktif" : "cuti",
-          urutan: parsed.data.orderIndex ?? 0,
-        },
-      }),
-    ]);
+    await db
+      .update(mAnggota)
+      .set({
+        namaLengkap: parsed.data.name.trim(),
+        ...(cleanNim && cleanNim !== "-" ? { nim: cleanNim } : {}),
+        ...(idJurusan !== null ? { idJurusan } : {}),
+        fotoUrl: parsed.data.avatarUrl || null,
+        status: parsed.data.isActive ? "aktif" : "cuti",
+      })
+      .where(eq(mAnggota.idPerisai, existing.idPerisai));
+
+    const [updated] = await db
+      .update(tKepengurusan)
+      .set({
+        idJabatan: jabatan.idJabatan,
+        idDepartemen: deptId,
+        idPeriode: periodId,
+        tier,
+        status: parsed.data.isActive ? "aktif" : "cuti",
+        urutan: parsed.data.orderIndex ?? 0,
+      })
+      .where(eq(tKepengurusan.idKepengurusan, numId))
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -239,11 +263,11 @@ export async function deleteMemberAction(id: string): Promise<ActionResponse> {
   if (isNaN(numId)) return { success: false, message: "ID pengurus tidak valid." };
 
   try {
-    const existing = await prisma.tKepengurusan.findUnique({
-      where: { idKepengurusan: numId },
-      include: { anggota: true },
+    const existing = await db.query.tKepengurusan.findFirst({
+      where: eq(tKepengurusan.idKepengurusan, numId),
+      with: { anggota: true },
     });
-    await prisma.tKepengurusan.delete({ where: { idKepengurusan: numId } });
+    await db.delete(tKepengurusan).where(eq(tKepengurusan.idKepengurusan, numId));
     await writeAuditLog({
       userId: session.user.id,
       action: "DELETE_MEMBER",

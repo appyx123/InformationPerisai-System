@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import prisma from "@/lib/db";
+import { eq, or } from "drizzle-orm";
+import db, { mAnggota, mAkun } from "@/lib/db";
 import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
@@ -117,16 +118,14 @@ export async function POST(request: Request) {
         );
       }
 
-      const anggota = await prisma.mAnggota.findFirst({
-        where: {
-          OR: [
-            { email: identifier.toLowerCase() },
-            { idPerisai: cleanPrn },
-          ],
-        },
-        include: {
+      const anggota = await db.query.mAnggota.findFirst({
+        where: or(
+          eq(mAnggota.email, identifier.toLowerCase()),
+          eq(mAnggota.idPerisai, cleanPrn)
+        ),
+        with: {
           akun: {
-            include: { role: true },
+            with: { role: true },
           },
         },
       });
@@ -165,10 +164,10 @@ export async function POST(request: Request) {
       }
 
       try {
-        await prisma.mAkun.update({
-          where: { idAkun: anggota.akun.idAkun },
-          data: akunUpdateData,
-        });
+        await db
+          .update(mAkun)
+          .set(akunUpdateData)
+          .where(eq(mAkun.idAkun, anggota.akun.idAkun));
       } catch (updateErr) {
         console.warn("[auth] Gagal memperbarui metadata akun saat login:", updateErr);
       }

@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { mAkun, mAnggota, mRole, tSesi } from "@/lib/db";
 import { getSession, clearSessionMemoryCache, hashPassword } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -10,9 +11,9 @@ import { revalidatePath } from "next/cache";
 
 async function findRoleByName(roleName: string) {
   const target = roleName.trim().toLowerCase();
-  const roles = await prisma.mRole.findMany({
-    select: { idRole: true, namaRole: true },
-  });
+  const roles = await db
+    .select({ idRole: mRole.idRole, namaRole: mRole.namaRole })
+    .from(mRole);
   return roles.find((r) => r.namaRole.trim().toLowerCase() === target) || null;
 }
 
@@ -39,9 +40,11 @@ export async function createUserAction(data: UserInput): Promise<ActionResponse>
   }
 
   try {
-    const existing = await prisma.mAnggota.findUnique({
-      where: { email: parsed.data.email.trim().toLowerCase() },
-    });
+    const [existing] = await db
+      .select()
+      .from(mAnggota)
+      .where(eq(mAnggota.email, parsed.data.email.trim().toLowerCase()))
+      .limit(1);
     if (!existing) {
       return {
         success: false,
@@ -61,36 +64,37 @@ export async function createUserAction(data: UserInput): Promise<ActionResponse>
     const activeFlag = parsed.data.isActive ? 1 : 0;
     const now = Math.floor(Date.now() / 1000);
 
-    await prisma.$transaction(async (tx) => {
-      if (parsed.data.name.trim() && parsed.data.name.trim() !== existing.namaLengkap) {
-        await tx.mAnggota.update({
-          where: { idPerisai: existing.idPerisai },
-          data: { namaLengkap: parsed.data.name.trim(), updatedAt: now },
-        });
-      }
+    if (parsed.data.name.trim() && parsed.data.name.trim() !== existing.namaLengkap) {
+      await db
+        .update(mAnggota)
+        .set({ namaLengkap: parsed.data.name.trim(), updatedAt: now })
+        .where(eq(mAnggota.idPerisai, existing.idPerisai));
+    }
 
-      const akun = await tx.mAkun.upsert({
-        where: { idPerisai: existing.idPerisai },
-        update: {
+    const [akun] = await db
+      .insert(mAkun)
+      .values({
+        idPerisai: existing.idPerisai,
+        idRole: roleRecord.idRole,
+        passwordHash: hashedPassword,
+        isActive: activeFlag,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: mAkun.idPerisai,
+        set: {
           idRole: roleRecord.idRole,
           passwordHash: hashedPassword,
           isActive: activeFlag,
           updatedAt: now,
         },
-        create: {
-          idPerisai: existing.idPerisai,
-          idRole: roleRecord.idRole,
-          passwordHash: hashedPassword,
-          isActive: activeFlag,
-          createdAt: now,
-          updatedAt: now,
-        },
-      });
+      })
+      .returning();
 
-      if (activeFlag === 0) {
-        await tx.tSesi.deleteMany({ where: { idAkun: akun.idAkun } });
-      }
-    });
+    if (activeFlag === 0 && akun) {
+      await db.delete(tSesi).where(eq(tSesi.idAkun, akun.idAkun));
+    }
 
     await writeAuditLog({
       userId: session.user.id,
@@ -123,7 +127,11 @@ export async function updateUserAction(id: string, data: UserInput): Promise<Act
   }
 
   try {
-    const existingAkun = await prisma.mAkun.findUnique({ where: { idPerisai: id } });
+    const [existingAkun] = await db
+      .select()
+      .from(mAkun)
+      .where(eq(mAkun.idPerisai, id))
+      .limit(1);
     if (!existingAkun) {
       return { success: false, message: "Akun pengguna tidak ditemukan." };
     }
@@ -141,30 +149,28 @@ export async function updateUserAction(id: string, data: UserInput): Promise<Act
     const rawPassword = (parsed.data.password || "").trim();
     const nextPasswordHash = rawPassword.length >= 6 ? await hashPassword(rawPassword) : undefined;
 
-    await prisma.$transaction(async (tx) => {
-      await tx.mAnggota.update({
-        where: { idPerisai: id },
-        data: {
-          namaLengkap: parsed.data.name.trim(),
-          updatedAt: now,
-        },
-      });
+    await db
+      .update(mAnggota)
+      .set({
+        namaLengkap: parsed.data.name.trim(),
+        updatedAt: now,
+      })
+      .where(eq(mAnggota.idPerisai, id));
 
-      await tx.mAkun.update({
-        where: { idPerisai: id },
-        data: {
-          idRole: roleRecord.idRole,
-          isActive: activeFlag,
-          ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
-          updatedAt: now,
-        },
-      });
+    await db
+      .update(mAkun)
+      .set({
+        idRole: roleRecord.idRole,
+        isActive: activeFlag,
+        ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
+        updatedAt: now,
+      })
+      .where(eq(mAkun.idPerisai, id));
 
-      // Cabut sesi aktif jika akun dinonaktifkan atau kata sandi direset
-      if (activeFlag === 0 || nextPasswordHash) {
-        await tx.tSesi.deleteMany({ where: { idAkun: existingAkun.idAkun } });
-      }
-    });
+    // Cabut sesi aktif jika akun dinonaktifkan atau kata sandi direset
+    if (activeFlag === 0 || nextPasswordHash) {
+      await db.delete(tSesi).where(eq(tSesi.idAkun, existingAkun.idAkun));
+    }
 
     await writeAuditLog({
       userId: session.user.id,
@@ -199,22 +205,24 @@ export async function toggleUserStatusAction(id: string, isActive: boolean): Pro
   }
 
   try {
-    const existingAkun = await prisma.mAkun.findUnique({ where: { idPerisai: id } });
+    const [existingAkun] = await db
+      .select()
+      .from(mAkun)
+      .where(eq(mAkun.idPerisai, id))
+      .limit(1);
     if (!existingAkun) {
       return { success: false, message: "Akun pengguna tidak ditemukan." };
     }
 
     const now = Math.floor(Date.now() / 1000);
-    await prisma.$transaction(async (tx) => {
-      await tx.mAkun.update({
-        where: { idPerisai: id },
-        data: { isActive: isActive ? 1 : 0, updatedAt: now },
-      });
+    await db
+      .update(mAkun)
+      .set({ isActive: isActive ? 1 : 0, updatedAt: now })
+      .where(eq(mAkun.idPerisai, id));
 
-      if (!isActive) {
-        await tx.tSesi.deleteMany({ where: { idAkun: existingAkun.idAkun } });
-      }
-    });
+    if (!isActive) {
+      await db.delete(tSesi).where(eq(tSesi.idAkun, existingAkun.idAkun));
+    }
 
     await writeAuditLog({
       userId: session.user.id,

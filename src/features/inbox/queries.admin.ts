@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, tPesanMasuk, type SqlArg } from "@/lib/db";
 
 export async function getAdminInbox({
   page = 1,
@@ -71,9 +72,11 @@ export async function getAdminInboxMessageById(id: string) {
   const numId = parseInt(id, 10);
   if (isNaN(numId)) return null;
 
-  const p = await prisma.tPesanMasuk.findUnique({
-    where: { idPesan: numId },
-  });
+  const [p] = await db
+    .select()
+    .from(tPesanMasuk)
+    .where(eq(tPesanMasuk.idPesan, numId))
+    .limit(1);
 
   if (!p) return null;
 

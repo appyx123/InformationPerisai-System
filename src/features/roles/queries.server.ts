@@ -1,4 +1,5 @@
-import prisma from "@/lib/db";
+import { asc, desc, eq } from "drizzle-orm";
+import db, { mAkun, mRole } from "@/lib/db";
 import type { PermissionKey } from "@/types/permissions";
 
 export interface RoleListItem {
@@ -28,35 +29,29 @@ export interface EligibleUser {
   idRole: number;
 }
 
-interface RawRoleRecord {
-  idRole: number;
-  namaRole: string;
-  label: string;
-  deskripsi: string | null;
-  permissions?: string | null;
-  isSystem?: boolean | number;
-  createdAt: number;
-  updatedAt: number;
-  akun?: Array<{
-    idPerisai: string;
-    anggota: RoleListItem["users"][number] | null;
-  }>;
+function parsePermissions(raw: string | null | undefined): PermissionKey[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PermissionKey[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
  * Mengambil daftar seluruh peran di basis data dengan jumlah akun yang terikat
  */
 export async function getRoles(): Promise<RoleListItem[]> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const roles = (await (prisma.mRole.findMany as any)({
-    orderBy: [{ isSystem: "desc" }, { idRole: "asc" }],
-    include: {
+  const roles = await db.query.mRole.findMany({
+    orderBy: [desc(mRole.isSystem), asc(mRole.idRole)],
+    with: {
       akun: {
-        where: { isActive: 1 },
-        select: {
-          idPerisai: true,
+        where: eq(mAkun.isActive, 1),
+        columns: { idPerisai: true },
+        with: {
           anggota: {
-            select: {
+            columns: {
               idPerisai: true,
               namaLengkap: true,
               email: true,
@@ -66,21 +61,9 @@ export async function getRoles(): Promise<RoleListItem[]> {
         },
       },
     },
-  })) as RawRoleRecord[];
+  });
 
   return roles.map((role) => {
-    let permissions: PermissionKey[] = [];
-    if (role.permissions) {
-      try {
-        const parsed = JSON.parse(role.permissions);
-        if (Array.isArray(parsed)) {
-          permissions = parsed as PermissionKey[];
-        }
-      } catch {
-        permissions = [];
-      }
-    }
-
     const users = (role.akun || [])
       .map((a) => a.anggota)
       .filter((m): m is RoleListItem["users"][number] => Boolean(m));
@@ -90,7 +73,7 @@ export async function getRoles(): Promise<RoleListItem[]> {
       name: role.namaRole,
       label: role.label,
       description: role.deskripsi,
-      permissions,
+      permissions: parsePermissions(role.permissions),
       isSystem: Boolean(role.isSystem),
       userCount: role.akun?.length || 0,
       users,
@@ -104,15 +87,14 @@ export async function getRoles(): Promise<RoleListItem[]> {
  * Mengambil detail peran berdasarkan ID beserta daftar akun yang saat ini terikat
  */
 export async function getRoleById(id: number): Promise<RoleListItem | null> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rawRole = (await (prisma.mRole.findUnique as any)({
-    where: { idRole: id },
-    include: {
+  const rawRole = await db.query.mRole.findFirst({
+    where: eq(mRole.idRole, id),
+    with: {
       akun: {
-        select: {
-          idPerisai: true,
+        columns: { idPerisai: true },
+        with: {
           anggota: {
-            select: {
+            columns: {
               idPerisai: true,
               namaLengkap: true,
               email: true,
@@ -122,21 +104,9 @@ export async function getRoleById(id: number): Promise<RoleListItem | null> {
         },
       },
     },
-  })) as RawRoleRecord | null;
+  });
 
   if (!rawRole) return null;
-
-  let permissions: PermissionKey[] = [];
-  if (rawRole.permissions) {
-    try {
-      const parsed = JSON.parse(rawRole.permissions);
-      if (Array.isArray(parsed)) {
-        permissions = parsed as PermissionKey[];
-      }
-    } catch {
-      permissions = [];
-    }
-  }
 
   const users = (rawRole.akun || [])
     .map((a) => a.anggota)
@@ -147,7 +117,7 @@ export async function getRoleById(id: number): Promise<RoleListItem | null> {
     name: rawRole.namaRole,
     label: rawRole.label,
     description: rawRole.deskripsi,
-    permissions,
+    permissions: parsePermissions(rawRole.permissions),
     isSystem: Boolean(rawRole.isSystem),
     userCount: rawRole.akun?.length || 0,
     users,
@@ -160,11 +130,11 @@ export async function getRoleById(id: number): Promise<RoleListItem | null> {
  * Mengambil seluruh akun pengurus aktif yang dapat dialokasikan ke peran
  */
 export async function getEligibleUsers(): Promise<EligibleUser[]> {
-  const akuns = await prisma.mAkun.findMany({
-    where: { isActive: 1 },
-    include: {
+  const akuns = await db.query.mAkun.findMany({
+    where: eq(mAkun.isActive, 1),
+    with: {
       anggota: {
-        select: {
+        columns: {
           idPerisai: true,
           namaLengkap: true,
           email: true,
@@ -172,13 +142,13 @@ export async function getEligibleUsers(): Promise<EligibleUser[]> {
         },
       },
       role: {
-        select: {
+        columns: {
           idRole: true,
           namaRole: true,
         },
       },
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [desc(mAkun.createdAt)],
   });
 
   return akuns.map((a) => ({

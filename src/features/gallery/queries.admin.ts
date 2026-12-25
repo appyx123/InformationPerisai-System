@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, tMedia, type SqlArg } from "@/lib/db";
 import { normalizeMediaUrl } from "@/lib/media-url";
 
 export async function getAdminGallery({
@@ -68,9 +69,11 @@ export async function getAdminGallery({
 }
 
 export async function getAdminMediaById(id: string) {
-  const m = await prisma.tMedia.findUnique({
-    where: { idMedia: id },
-  });
+  const [m] = await db
+    .select()
+    .from(tMedia)
+    .where(eq(tMedia.idMedia, id))
+    .limit(1);
 
   if (!m) return null;
 

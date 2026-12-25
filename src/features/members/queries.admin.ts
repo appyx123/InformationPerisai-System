@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, tKepengurusan, type SqlArg } from "@/lib/db";
 import { normalizeMediaUrl } from "@/lib/media-url";
 
 export async function getAdminMembers({
@@ -94,13 +95,13 @@ export async function getAdminMemberById(id: string) {
   const numId = parseInt(id, 10);
   if (isNaN(numId)) return null;
 
-  const m = await prisma.tKepengurusan.findUnique({
-    where: { idKepengurusan: numId },
-    include: {
+  const m = await db.query.tKepengurusan.findFirst({
+    where: eq(tKepengurusan.idKepengurusan, numId),
+    with: {
       anggota: {
-        include: {
+        with: {
           jurusan: {
-            include: {
+            with: {
               fakultas: true,
             },
           },

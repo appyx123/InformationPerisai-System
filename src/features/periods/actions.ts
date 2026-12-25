@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq, ne } from "drizzle-orm";
+import db, { mPeriode } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -8,7 +9,6 @@ import { periodSchema, type PeriodInput } from "./schema";
 import type { ActionResponse } from "@/types";
 import { revalidatePublicPaths } from "@/lib/revalidate";
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export async function createPeriodAction(data: PeriodInput): Promise<ActionResponse> {
   const session = await getSession();
   if (!session || !hasPermission(session.user, "departments:manage")) {
@@ -24,22 +24,19 @@ export async function createPeriodAction(data: PeriodInput): Promise<ActionRespo
     const sYear = new Date(parsed.data.startDate).getFullYear() || 2026;
     const eYear = parsed.data.endDate ? new Date(parsed.data.endDate).getFullYear() : sYear + 1;
 
-    const period = await prisma.$transaction(async (tx: any) => {
-      if (parsed.data.isActive) {
-        await tx.mPeriode.updateMany({
-          data: { isActive: 0 },
-        });
-      }
+    if (parsed.data.isActive) {
+      await db.update(mPeriode).set({ isActive: 0 });
+    }
 
-      return tx.mPeriode.create({
-        data: {
-          namaPeriode: parsed.data.name,
-          isActive: parsed.data.isActive ? 1 : 0,
-          tahunMulai: sYear,
-          tahunSelesai: eYear,
-        },
-      });
-    });
+    const [period] = await db
+      .insert(mPeriode)
+      .values({
+        namaPeriode: parsed.data.name,
+        isActive: parsed.data.isActive ? 1 : 0,
+        tahunMulai: sYear,
+        tahunSelesai: eYear,
+      })
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -78,24 +75,27 @@ export async function updatePeriodAction(id: string, data: PeriodInput): Promise
     const sYear = new Date(parsed.data.startDate).getFullYear() || 2026;
     const eYear = parsed.data.endDate ? new Date(parsed.data.endDate).getFullYear() : sYear + 1;
 
-    const updated = await prisma.$transaction(async (tx: any) => {
-      if (parsed.data.isActive) {
-        await tx.mPeriode.updateMany({
-          where: { idPeriode: { not: numId } },
-          data: { isActive: 0 },
-        });
-      }
+    if (parsed.data.isActive) {
+      await db
+        .update(mPeriode)
+        .set({ isActive: 0 })
+        .where(ne(mPeriode.idPeriode, numId));
+    }
 
-      return tx.mPeriode.update({
-        where: { idPeriode: numId },
-        data: {
-          namaPeriode: parsed.data.name,
-          isActive: parsed.data.isActive ? 1 : 0,
-          tahunMulai: sYear,
-          tahunSelesai: eYear,
-        },
-      });
-    });
+    const [updated] = await db
+      .update(mPeriode)
+      .set({
+        namaPeriode: parsed.data.name,
+        isActive: parsed.data.isActive ? 1 : 0,
+        tahunMulai: sYear,
+        tahunSelesai: eYear,
+      })
+      .where(eq(mPeriode.idPeriode, numId))
+      .returning();
+
+    if (!updated) {
+      return { success: false, message: "Periode tidak ditemukan." };
+    }
 
     await writeAuditLog({
       userId: session.user.id,
@@ -126,10 +126,11 @@ export async function setActivePeriodAction(id: string): Promise<ActionResponse>
   if (isNaN(numId)) return { success: false, message: "ID periode tidak valid." };
 
   try {
-    await prisma.$transaction([
-      prisma.mPeriode.updateMany({ data: { isActive: 0 } }),
-      prisma.mPeriode.update({ where: { idPeriode: numId }, data: { isActive: 1 } }),
-    ]);
+    await db.update(mPeriode).set({ isActive: 0 });
+    await db
+      .update(mPeriode)
+      .set({ isActive: 1 })
+      .where(eq(mPeriode.idPeriode, numId));
 
     await writeAuditLog({
       userId: session.user.id,

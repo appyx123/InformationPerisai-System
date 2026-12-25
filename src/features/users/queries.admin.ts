@@ -1,4 +1,5 @@
-import prisma, { batchRead, type SqlArg } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { batchRead, mAkun, type SqlArg } from "@/lib/db";
 import { parseDate } from "@/lib/dates";
 
 export async function getAdminUsers({
@@ -71,9 +72,9 @@ export async function getAdminUsers({
 }
 
 export async function getAdminUserById(id: string) {
-  const u = await prisma.mAkun.findUnique({
-    where: { idPerisai: id },
-    include: {
+  const u = await db.query.mAkun.findFirst({
+    where: eq(mAkun.idPerisai, id),
+    with: {
       anggota: true,
       role: true,
     },

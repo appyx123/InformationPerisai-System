@@ -13,7 +13,8 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
 import type { AuthUser, Session, PermissionKey } from "@/types";
-import prisma, { queryRead } from "./db";
+import { eq } from "drizzle-orm";
+import db, { queryRead, tSesi } from "./db";
 import { computeDefaultPermissions } from "./permissions";
 
 export const SESSION_COOKIE_NAME = "perisai_session_id";
@@ -70,15 +71,13 @@ export async function createSessionRecord({
   const idSesi = globalThis.crypto.randomUUID();
   const expiresAt = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
 
-  await prisma.tSesi.create({
-    data: {
-      idSesi,
-      idAkun,
-      token,
-      ipAddress: ipAddress || null,
-      userAgent: userAgent || null,
-      expiresAt,
-    },
+  await db.insert(tSesi).values({
+    idSesi,
+    idAkun,
+    token,
+    ipAddress: ipAddress || null,
+    userAgent: userAgent || null,
+    expiresAt,
   });
 
   return { token, expiresAt };
@@ -91,9 +90,7 @@ export async function destroySessionRecord(token: string): Promise<void> {
   if (!token) return;
   sessionMemoryCache.delete(token);
   try {
-    await prisma.tSesi.deleteMany({
-      where: { token },
-    });
+    await db.delete(tSesi).where(eq(tSesi.token, token));
   } catch (err) {
     console.warn("[auth] Gagal menghapus record T_Sesi:", err);
   }
@@ -175,7 +172,7 @@ export const getSession = cache(async function getSession(): Promise<Session | n
     // Validasi masa aktif sesi
     if (Number(row.expires_at) <= now) {
       try {
-        await prisma.tSesi.deleteMany({ where: { token } });
+        await db.delete(tSesi).where(eq(tSesi.token, token));
       } catch {
         // Abaikan jika record telah dihapus oleh worker lain
       }

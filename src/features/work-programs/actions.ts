@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq } from "drizzle-orm";
+import db, { mPeriode, tProker } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { slugify, generateUniqueSlug } from "@/lib/slug";
@@ -52,12 +53,17 @@ export async function createWorkProgramAction(data: WorkProgramInput): Promise<A
     let periodId = parseInt(parsed.data.periodId, 10);
 
     if (isNaN(periodId)) {
-      const activePeriode = await prisma.mPeriode.findFirst({ where: { isActive: 1 } });
+      const [activePeriode] = await db
+        .select({ idPeriode: mPeriode.idPeriode })
+        .from(mPeriode)
+        .where(eq(mPeriode.isActive, 1))
+        .limit(1);
       periodId = activePeriode ? activePeriode.idPeriode : 1;
     }
 
-    const proker = await prisma.tProker.create({
-      data: {
+    const [proker] = await db
+      .insert(tProker)
+      .values({
         idDepartemen: isNaN(deptId) ? 1 : deptId,
         idPeriode: periodId,
         namaProker: parsed.data.name,
@@ -70,8 +76,8 @@ export async function createWorkProgramAction(data: WorkProgramInput): Promise<A
         diperbaruiOleh: session.user.id,
         createdAt: now,
         updatedAt: now,
-      },
-    });
+      })
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -105,7 +111,11 @@ export async function updateWorkProgramAction(id: string, data: WorkProgramInput
   }
 
   try {
-    const existing = await prisma.tProker.findUnique({ where: { idProker: idNum } });
+    const [existing] = await db
+      .select()
+      .from(tProker)
+      .where(eq(tProker.idProker, idNum))
+      .limit(1);
     if (!existing) {
       return { success: false, message: "Program kerja tidak ditemukan." };
     }
@@ -159,10 +169,11 @@ export async function updateWorkProgramAction(id: string, data: WorkProgramInput
     if (!isNaN(deptId)) updateData.idDepartemen = deptId;
     if (!isNaN(periodId)) updateData.idPeriode = periodId;
 
-    const updated = await prisma.tProker.update({
-      where: { idProker: idNum },
-      data: updateData,
-    });
+    const [updated] = await db
+      .update(tProker)
+      .set(updateData)
+      .where(eq(tProker.idProker, idNum))
+      .returning();
 
     await writeAuditLog({
       userId: session.user.id,
@@ -191,7 +202,11 @@ export async function deleteWorkProgramAction(id: string): Promise<ActionRespons
   }
 
   try {
-    const existing = await prisma.tProker.findUnique({ where: { idProker: idNum } });
+    const [existing] = await db
+      .select()
+      .from(tProker)
+      .where(eq(tProker.idProker, idNum))
+      .limit(1);
     if (!existing) {
       return { success: false, message: "Program kerja tidak ditemukan." };
     }
@@ -206,7 +221,7 @@ export async function deleteWorkProgramAction(id: string): Promise<ActionRespons
       }
     }
 
-    await prisma.tProker.delete({ where: { idProker: idNum } });
+    await db.delete(tProker).where(eq(tProker.idProker, idNum));
     await writeAuditLog({
       userId: session.user.id,
       action: "DELETE_WORK_PROGRAM",

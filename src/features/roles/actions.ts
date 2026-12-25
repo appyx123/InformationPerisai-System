@@ -1,6 +1,7 @@
 "use server";
 
-import prisma from "@/lib/db";
+import { eq, inArray, sql } from "drizzle-orm";
+import db, { mAkun, mRole } from "@/lib/db";
 import { getSession, clearSessionMemoryCache } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { writeAuditLog } from "@/lib/audit";
@@ -35,9 +36,11 @@ export async function createRoleAction(data: RoleInput): Promise<ActionResponse>
     .replace(/\s+/g, "_");
 
   try {
-    const existing = await prisma.mRole.findUnique({
-      where: { namaRole: normalizedName },
-    });
+    const [existing] = await db
+      .select({ idRole: mRole.idRole })
+      .from(mRole)
+      .where(eq(mRole.namaRole, normalizedName))
+      .limit(1);
 
     if (existing) {
       return {
@@ -49,8 +52,9 @@ export async function createRoleAction(data: RoleInput): Promise<ActionResponse>
     const now = Math.floor(Date.now() / 1000);
     const permissionsJson = JSON.stringify(parsed.data.permissions);
 
-    const newRole = await prisma.mRole.create({
-      data: {
+    const [newRole] = await db
+      .insert(mRole)
+      .values({
         namaRole: normalizedName,
         label: parsed.data.label.trim(),
         deskripsi: parsed.data.description?.trim() || null,
@@ -58,20 +62,15 @@ export async function createRoleAction(data: RoleInput): Promise<ActionResponse>
         isSystem: false,
         createdAt: now,
         updatedAt: now,
-      },
-    });
+      })
+      .returning();
 
     // Tetapkan pengguna ke peran baru jika ada
     if (parsed.data.assignedUserIds && parsed.data.assignedUserIds.length > 0) {
-      await prisma.mAkun.updateMany({
-        where: {
-          idPerisai: { in: parsed.data.assignedUserIds },
-        },
-        data: {
-          idRole: newRole.idRole,
-          updatedAt: now,
-        },
-      });
+      await db
+        .update(mAkun)
+        .set({ idRole: newRole.idRole, updatedAt: now })
+        .where(inArray(mAkun.idPerisai, parsed.data.assignedUserIds));
     }
 
     await writeAuditLog({
@@ -127,11 +126,11 @@ export async function updateRoleAction(
   }
 
   try {
-    const existing = await prisma.mRole.findUnique({
-      where: { idRole: numId },
-      include: {
+    const existing = await db.query.mRole.findFirst({
+      where: eq(mRole.idRole, numId),
+      with: {
         akun: {
-          select: { idPerisai: true },
+          columns: { idPerisai: true },
         },
       },
     });
@@ -147,9 +146,11 @@ export async function updateRoleAction(
 
     // Jika nama peran kustom diubah, pastikan tidak menabrak peran lain
     if (!existing.isSystem && normalizedName !== existing.namaRole) {
-      const duplicate = await prisma.mRole.findUnique({
-        where: { namaRole: normalizedName },
-      });
+      const [duplicate] = await db
+        .select({ idRole: mRole.idRole })
+        .from(mRole)
+        .where(eq(mRole.namaRole, normalizedName))
+        .limit(1);
       if (duplicate && duplicate.idRole !== numId) {
         return {
           success: false,
@@ -160,16 +161,17 @@ export async function updateRoleAction(
 
     const permissionsJson = JSON.stringify(parsed.data.permissions);
 
-    const updatedRole = await prisma.mRole.update({
-      where: { idRole: numId },
-      data: {
+    const [updatedRole] = await db
+      .update(mRole)
+      .set({
         namaRole: normalizedName,
         label: parsed.data.label.trim(),
         deskripsi: parsed.data.description?.trim() || null,
         permissions: permissionsJson,
         updatedAt: now,
-      },
-    });
+      })
+      .where(eq(mRole.idRole, numId))
+      .returning();
 
     // Kelola alokasi akun pengguna (User Assignment)
     const targetUserIds = new Set(parsed.data.assignedUserIds || []);
@@ -178,24 +180,26 @@ export async function updateRoleAction(
     // Akun yang baru ditambahkan ke peran ini
     const toAdd = [...targetUserIds].filter((uid) => !currentUserIds.has(uid));
     if (toAdd.length > 0) {
-      await prisma.mAkun.updateMany({
-        where: { idPerisai: { in: toAdd } },
-        data: { idRole: numId, updatedAt: now },
-      });
+      await db
+        .update(mAkun)
+        .set({ idRole: numId, updatedAt: now })
+        .where(inArray(mAkun.idPerisai, toAdd));
     }
 
     // Akun yang dikeluarkan dari peran ini (fallback ke role default EDITOR id: 4 atau ANGGOTA id: 5)
     const toRemove = [...currentUserIds].filter((uid) => !targetUserIds.has(uid));
     if (toRemove.length > 0 && !existing.isSystem) {
-      const defaultRole = await prisma.mRole.findFirst({
-        where: { namaRole: "EDITOR" },
-      });
+      const [defaultRole] = await db
+        .select({ idRole: mRole.idRole })
+        .from(mRole)
+        .where(eq(mRole.namaRole, "EDITOR"))
+        .limit(1);
       const fallbackRoleId = defaultRole ? defaultRole.idRole : 4;
 
-      await prisma.mAkun.updateMany({
-        where: { idPerisai: { in: toRemove } },
-        data: { idRole: fallbackRoleId, updatedAt: now },
-      });
+      await db
+        .update(mAkun)
+        .set({ idRole: fallbackRoleId, updatedAt: now })
+        .where(inArray(mAkun.idPerisai, toRemove));
     }
 
     await writeAuditLog({
@@ -240,14 +244,16 @@ export async function deleteRoleAction(id: number | string): Promise<ActionRespo
   }
 
   try {
-    const existing = await prisma.mRole.findUnique({
-      where: { idRole: numId },
-      include: {
-        _count: {
-          select: { akun: true },
-        },
-      },
-    });
+    const [existing] = await db
+      .select({
+        idRole: mRole.idRole,
+        namaRole: mRole.namaRole,
+        isSystem: mRole.isSystem,
+        akunCount: sql<number>`(SELECT COUNT(*) FROM M_Akun WHERE id_role = ${mRole.idRole})`,
+      })
+      .from(mRole)
+      .where(eq(mRole.idRole, numId))
+      .limit(1);
 
     if (!existing) {
       return { success: false, message: "Peran tidak ditemukan." };
@@ -262,16 +268,15 @@ export async function deleteRoleAction(id: number | string): Promise<ActionRespo
     }
 
     // Failsafe 2: Peran yang masih digunakan oleh akun tidak boleh dihapus
-    if (existing._count.akun > 0) {
+    const akunCount = Number(existing.akunCount ?? 0);
+    if (akunCount > 0) {
       return {
         success: false,
-        message: `Peran tidak dapat dihapus karena masih digunakan oleh ${existing._count.akun} akun pengguna. Pindahkan akun tersebut ke peran lain terlebih dahulu.`,
+        message: `Peran tidak dapat dihapus karena masih digunakan oleh ${akunCount} akun pengguna. Pindahkan akun tersebut ke peran lain terlebih dahulu.`,
       };
     }
 
-    await prisma.mRole.delete({
-      where: { idRole: numId },
-    });
+    await db.delete(mRole).where(eq(mRole.idRole, numId));
 
     await writeAuditLog({
       userId: session.user.id,
