@@ -23,7 +23,7 @@ Dokumen ini mencatat keputusan-keputusan teknis fundamental dalam perancangan da
 ---
 
 ## ADR 003: Sentralisasi Izin Melalui Fungsi Tunggal `can()`
-- **Status**: Accepted
+- **Status**: Accepted *(Diperluas oleh ADR 012 — Dynamic Granular RBAC `hasPermission()`)*
 - **Konteks**: Akses hak istimewa (RBAC) rentan inkonsisten bila diperiksa secara terpencar di setiap komponen atau rute.
 - **Keputusan**: Semua pengecekan izin HANYA melalui modul `src/lib/permissions.ts` dengan signature:
   `can(user, action, resource): boolean`
@@ -57,7 +57,7 @@ Dokumen ini mencatat keputusan-keputusan teknis fundamental dalam perancangan da
 ---
 
 ## ADR 007: Basis Data Terpadu PSDM (SQLite & Turso) & Schema Guard
-- **Status**: Accepted
+- **Status**: Accepted *(Sebagian digantikan: prefiks `web_*` digantikan skema terpadu `M_*`/`T_*` pada ADR 008 & ADR 009; `PSDM-PORTAL` kini juga memakai skema `M_*`/`T_*`)*
 - **Konteks**: Website profil publik harus menggunakan basis data yang sama dengan sistem PSDM (berkas `psdm-db.db` atau klaster Turso LibSQL). Website tidak boleh merusak, mengubah tipe, menghapus, atau memicu migrasi destruktif pada tabel bawaan PSDM (`users`, `departments`, dll).
 - **Keputusan**:
   1. Semua tabel baru khusus website menggunakan awalan `web_` (contoh: `web_posts`, `web_work_programs`, `web_opportunities`).
@@ -68,7 +68,7 @@ Dokumen ini mencatat keputusan-keputusan teknis fundamental dalam perancangan da
 ---
  
 ## ADR 008: Skema Komprehensif 2026/2027 (M_* & T_*) dengan Autentikasi Berbasis PRN
-- **Status**: Accepted
+- **Status**: Accepted *(Diperbarui: format hash `scrypt` digantikan PBKDF2-SHA256 97-karakter standar PSDM pada ADR 011)*
 - **Konteks**: Organisasi UKM PERISAI UMI membutuhkan standarisasi data menyeluruh yang mencakup data akademik fungsionaris (NIM, Fakultas, Jurusan, TTL), media sosial, hobi, peran fungsionaris per periode aktif, program kerja, keuangan, publikasi berita, dan akun login menggunakan Nomor Registrasi Perisai (PRN).
 - **Keputusan**:
   1. Menerapkan konvensi tabel 21 relasional:
@@ -95,5 +95,38 @@ Dokumen ini mencatat keputusan-keputusan teknis fundamental dalam perancangan da
   3. **Penghapusan SQL Views**: Seluruh 17 SQL views & triggers dihapus sementara untuk menjaga skema tetap ramping dan murni berorientasi tabel fisik (`psdm-db.db` & Turso LibSQL).
   4. **Penegakan Struktur Baku Organisasi (Tanpa Istilah "BPH")**: Menegaskan bahwa di UKM PERISAI UMI tidak ada istilah "BPH". Struktur baku terdiri dari Pengarah/Pengawas (Pembina & DPO), Pimpinan Utama (Ketua Umum), Pimpinan Sekretariat & Keuangan (Sekretaris Umum & Bendahara Umum), Kepala Departemen (6 Kadep), Staf Ahli, dan Anggota Biasa.
 - **Konsekuensi**: Skema database lebih ringkas (21 tabel fisik bersih), tidak ada redundansi tabel foto terpisah, performa query agregasi realtime akurat tanpa mismatch counter statistik, dan representasi struktur fungsionaris akurat 100%.
+
+---
+
+## ADR 010: Deployment Edge di Cloudflare Workers (OpenNext), R2 ISR Cache & Same-Origin Media Proxy
+- **Status**: Accepted
+- **Konteks**: Model deployment VPS mandiri (Systemd + Caddy) digantikan arsitektur serverless edge agar lebih hemat biaya, tahan lonjakan trafik, dan bebas pemeliharaan server Linux. Selain itu, akses langsung ke domain `*.r2.dev` berisiko terblokir/CORS dan revalidasi ISR lintas datacenter perlu instan saat admin mengubah konten.
+- **Keputusan**:
+  1. Menjalankan Next.js 16 di **Cloudflare Workers** (`perisai-info-web`) via `@opennextjs/cloudflare` dengan domain produksi **`https://perisaiumi.web.id`** (`www.perisaiumi.web.id`).
+  2. Menggunakan `r2IncrementalCache` (bucket `perisai-next-cache`) + `memoryQueue` pada `open-next.config.ts`, serta memicu revalidasi ISR sinkron instan lewat `WORKER_SELF_REFERENCE` + header `x-prerender-revalidate` (`src/lib/revalidate.ts`).
+  3. Menyajikan media R2 melalui proxy same-origin `GET /api/media/file/[...key]` (`Cache-Control: public, max-age=31536000, immutable` + `ETag`) serta mengompresi unggahan gambar menjadi WebP di sisi klien (`MediaPicker.tsx`).
+- **Konsekuensi**: Zero server maintenance, pembaruan konten CMS langsung konsisten secara global tanpa stale cache, dan aset media aman di bawah origin utama.
+
+---
+
+## ADR 011: Isolasi Per-Request PrismaClient, Turso Hrana HTTP Pipeline & Hash PBKDF2-SHA256 Standar PSDM
+- **Status**: Accepted
+- **Konteks**: Di runtime Cloudflare Workers (`workerd`), berbagi satu instance `PrismaClient` / `@prisma/adapter-libsql` lintas request menyebabkan deadlock mutex dan Cloudflare Error `1101` (cross-request I/O), sedangkan `Promise.all()` pada Prisma LibSQL berjalan sekuensial. Selain itu, `scryptSync` melampaui batas CPU Workers Free Tier dan berbeda dengan format hash `PSDM-PORTAL`.
+- **Keputusan**:
+  1. Mengisolasi 1 `PrismaClient` (`@prisma/client/edge` + `@prisma/adapter-libsql/web`) per `ExecutionContext` menggunakan `WeakMap` di `src/lib/db.ts`.
+  2. Menyediakan helper stateless `batchRead()` dan `queryRead()` langsung ke Turso Hrana HTTP `POST /v2/pipeline` agar banyak query `SELECT` halaman publik/dasbor/sesi selesai dalam 1 HTTP roundtrip.
+  3. Menstandarkan `hashPassword()` dan `verifyPassword()` (`src/lib/auth.ts`) ke format **97-karakter standar PSDM** (`<32-hex salt>:<64-hex key>`, Web Crypto PBKDF2-HMAC-SHA256 `100.000` iterasi), sembari mempertahankan verifikasi backward-compatible untuk format `pbkdf2$...`, legacy `salt:key`, dan auto re-hash dari legacy SHA-256.
+- **Konsekuensi**: Latensi baca turun drastis tanpa Error `1101`, dan kredensial `M_Akun` 100% interoperabel antara `InformationPerisai-System` dan `PSDM-PORTAL`.
+
+---
+
+## ADR 012: Dynamic Granular RBAC (33 Kunci Izin) & Decoupling Modul Keuangan
+- **Status**: Accepted
+- **Konteks**: Pengecekan peran statis (`super_admin`, `editor`) kurang fleksibel untuk struktur kepengurusan UKM PERISAI UMI yang memiliki tupoksi berbeda antar-Pengurus Inti dan 6 Kepala Departemen. Di sisi lain, pembukuan keuangan kas membutuhkan aplikasi mandiri tersendiri.
+- **Keputusan**:
+  1. Menerapkan taksonomi **33 kunci izin granular** di 10 domain (`src/types/permissions.ts`) yang dapat dikonfigurasi dinamis per peran pada kolom `M_Role.permissions` melalui `/admin/roles`, dievaluasi via `hasPermission(user, key, context)` dengan isolasi batas departemen (*Department Boundary Check*).
+  2. Mempertahankan `can()` hanya untuk kompatibilitas ke belakang.
+  3. Memisahkan (*decouple*) seluruh UI dan aksi modul keuangan ke aplikasi standalone, sementara tabel `T_Keuangan` tetap dipertahankan di skema database bersama Turso.
+- **Konsekuensi**: Pengurus Inti dan tiap Kadep memiliki hak akses presisi sesuai tupoksi tanpa hardcode ulang, dan interoperabilitas database keuangan tetap terjaga.
 
 

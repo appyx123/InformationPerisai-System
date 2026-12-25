@@ -1,60 +1,57 @@
 # Dokumentasi Basis Data Terpadu — UKM PERISAI UMI
 
-Direktori ini memuat seluruh skrip DDL, migrasi, dan pengamanan basis data organisasi UKM PERISAI UMI. Sistem ini mendukung **SQLite Lokal (`psdm-db.db`)** dan **Turso Cloud LibSQL**.
+Direktori ini memuat skrip DDL, migrasi aditif, dan pengamanan basis data organisasi UKM PERISAI UMI. Sistem ini menggunakan **Turso Cloud LibSQL** di produksi (berbagi satu database bersama `PSDM-PORTAL` dan `KOMPRES_Portal`) serta **SQLite Lokal (`psdm-db.db`)** untuk development offline.
+
+> Untuk kamus data kolom-per-kolom lengkap, diagram ERD, daftar indeks komposit, dan panduan Turso CLI, lihat [`docs/DATABASE_TURSO.md`](../docs/DATABASE_TURSO.md).
 
 ---
 
-## 🏛️ Arsitektur Skema Master & Transaksi Terpadu
+## 🏛️ Arsitektur Skema Master & Transaksi Terpadu (21 Tabel Fisik)
 
-Skema database UKM PERISAI UMI dirancang dengan normalisasi relasional tinggi, memisahkan data referensi master (`M_*`), data transaksi/konten operasional (`T_*`), serta tabel pendukung operasional yang telah **disatukan dalam satu berkas migrasi resmi tunggal** (`db/migrations/002_complete_perisai_schema.sql`):
+Sesuai **ADR 008** dan **ADR 009**, skema database aktif terdiri dari **21 tabel fisik bersih** (9 Tabel Master `M_*` dan 12 Tabel Transaksi `T_*`) yang didefinisikan pada [`prisma/schema.prisma`](../prisma/schema.prisma) dan [`db/migrations/002_complete_perisai_schema.sql`](./migrations/002_complete_perisai_schema.sql):
 
-### 1. Tabel Master (`M_*`)
+### 1. Tabel Master (`M_*` — 9 Tabel)
 | Nama Tabel | Deskripsi | Keterangan Kunci |
 | :--- | :--- | :--- |
 | `M_Fakultas` | Referensi fakultas di Universitas Muslim Indonesia | `id_fakultas` (PK), `nama_fakultas`, `kode_fakultas` |
 | `M_Jurusan` | Program studi/jurusan per fakultas | `id_jurusan` (PK), `id_fakultas` (FK), `nama_jurusan`, `jenjang` |
-| `M_Departemen` | Divisi/departemen & badan fungsionaris | `id_departemen` (PK), `nama_departemen`, `singkatan`, `slug`, `tupoksi_utama` |
-| `M_Jabatan` | Struktur jabatan fungsionaris | `id_jabatan` (PK), `id_departemen` (FK), `nama_jabatan`, `level_hirarki` |
+| `M_Departemen` | Divisi/departemen & badan fungsionaris | `id_departemen` (PK), `nama_departemen`, `singkatan`, `slug`, `tupoksi_utama`, `visi`, `misi`, `foto_grup` |
+| `M_Jabatan` | Struktur jabatan fungsionaris | `id_jabatan` (PK), `id_departemen` (FK), `nama_jabatan`, `level_hirarki`, `urutan` |
 | `M_Periode` | Periode masa bakti kepengurusan | `id_periode` (PK), `nama_periode`, `tahun_mulai`, `tahun_selesai`, `is_active` |
-| `M_Role` | Hak akses otorisasi sistem (RBAC) | `id_role` (PK), `nama_role` (`Super Admin`, `Pengurus Inti & Kadep`, `Editor`, `Anggota Biasa`) |
-| `M_Anggota` | Profil lengkap anggota dan pengurus | `id_perisai` (PK - contoh: `PRN0238`), `nama_lengkap`, `nim`, `tempat_lahir`, `tanggal_lahir`, `no_wa`, `email`, `linkedin`, `instagram`, `hobi`, `angkatan`, `gen` |
-| `M_Pembina` | Data Dewan Pembina / Penasihat Organisasi | `id_pembina` (PK), `nama`, `gelar`, `jabatan_struktural`, `foto_url`, `is_active` |
-| `M_Akun` | Kredensial autentikasi login fungsionaris | `id_akun` (PK), `id_perisai` (FK/Unique), `id_role` (FK), `password_hash` (SHA-256), `is_active`, `last_login` |
+| `M_Role` | Hak akses otorisasi sistem (Dynamic RBAC) | `id_role` (PK), `nama_role` (`SUPER_ADMIN`, `ADMIN`, `EDITOR`, dst.), `label`, `permissions` (JSON array), `is_system` |
+| `M_Pembina` | Data Dewan Pembina, Penasihat & Alumni Kehormatan | `id_pembina` (PK), `nama`, `gelar`, `jabatan`, `kategori`, `foto_url`, `is_active` |
+| `M_Anggota` | Profil lengkap anggota dan pengurus | `id_perisai` (PK - contoh: `PRN0238`), `nama_lengkap`, `nim`, `id_jurusan` (FK), `email`, `no_wa`, `angkatan`, `gen`, `status` |
+| `M_Akun` | Kredensial autentikasi login fungsionaris | `id_akun` (PK), `id_perisai` (FK/Unique), `id_role` (FK), `password_hash` (PBKDF2-SHA256 97-karakter), `is_active`, `last_login` |
 
-### 2. Tabel Transaksi & Konten (`T_*`)
+### 2. Tabel Transaksi & Konten (`T_*` — 12 Tabel)
 | Nama Tabel | Deskripsi | Keterangan Kunci |
 | :--- | :--- | :--- |
-| `T_Sesi` | Penyimpanan sesi aktif dan token cache | `id_sesi` (PK), `id_akun` (FK), `token` (Unique), `expires_at` |
+| `T_Sesi` | Penyimpanan sesi aktif opaque token (`perisai_session_id`) | `id_sesi` (PK), `id_akun` (FK), `token` (Unique), `expires_at` |
 | `T_Kepengurusan` | Pemetaan penugasan anggota di periode aktif | `id_kepengurusan` (PK), `id_periode` (FK), `id_perisai` (FK), `id_jabatan` (FK), `id_departemen` (FK), `tier` (`inti`, `kadep`, `staf`) |
-| `T_Proker` | Program kerja tahunan tiap departemen | `id_proker` (PK), `id_departemen` (FK), `id_periode` (FK), `nama_proker`, `slug`, `target_pelaksanaan`, `penanggung_jawab_id` |
-| `T_Proker_Dokumentasi` | Galeri multi-foto dokumentasi program kerja | `id_foto` (PK), `id_proker` (FK), `foto_url`, `keterangan`, `urutan` |
-| `T_Berita` | Publikasi berita, opini, dan kabar riset | `id_berita` (PK), `id_departemen` (FK), `penulis_id` (FK), `judul`, `slug`, `konten`, `foto_cover`, `status` |
-| `T_Berita_Foto` | Galeri multi-foto pendukung artikel berita | `id_foto` (PK), `id_berita` (FK), `foto_url`, `caption`, `urutan` |
-| `T_Kompetisi` | Direktori peluang lomba, riset, dan hibah | `id_kompetisi` (PK), `id_departemen` (FK), `nama_kompetisi`, `slug`, `kategori`, `tingkat`, `tipe`, `deadline_pendaftaran` |
+| `T_Proker` | Program kerja tahunan tiap departemen | `id_proker` (PK), `id_departemen` (FK), `id_periode` (FK), `nama_proker`, `slug`, `foto_cover`, `foto_dokumentasi`, `status` |
+| `T_Berita` | Publikasi berita, riset, opini, dan pengumuman | `id_berita` (PK), `id_departemen` (FK), `penulis_id` (FK), `judul`, `slug`, `konten`, `foto_cover`, `foto_dokumentasi`, `status` |
+| `T_Kompetisi` | Direktori peluang lomba, beasiswa, seminar, dan hibah | `id_kompetisi` (PK), `id_departemen` (FK), `nama_kompetisi`, `slug`, `kategori`, `tingkat`, `tipe`, `deadline_pendaftaran` |
 | `T_Prestasi` | Portofolio rekam jejak juara & medali | `id_prestasi` (PK), `id_perisai` (FK), `nama_kompetisi`, `judul_karya`, `peringkat`, `tahun` |
 | `T_Prestasi_Anggota` | Detail anggota tim prestasi (Normalisasi 1NF & 2NF) | `id_prestasi_anggota` (PK), `id_prestasi` (FK), `id_perisai` (FK/Null), `nama_anggota`, `peran` |
-| `T_Keuangan` | Pembukuan kas masuk & kas keluar organisasi | `id_transaksi` (PK), `id_periode` (FK), `jenis_transaksi`, `kategori`, `nominal`, `tanggal_transaksi`, `dicatat_oleh` (FK) |
-| `T_Galeri` | Dokumentasi visual kegiatan resmi | `id_galeri` (PK), `judul`, `kategori`, `foto_url`, `tanggal_kegiatan`, `is_featured`, `is_active` |
+| `T_Keuangan` | Pembukuan kas masuk & kas keluar (di-decouple ke app kas mandiri) | `id_transaksi` (PK), `id_periode` (FK), `jenis_transaksi`, `kategori`, `nominal`, `tanggal_transaksi`, `dicatat_oleh` (FK) |
 | `T_Pesan_Masuk` | Kotak masuk formulir kontak publik | `id_pesan` (PK), `nama_pengirim`, `email`, `no_wa`, `subjek`, `isi_pesan`, `is_read` |
-| `T_Statistik` | Metrik angka pencapaian portal publik | `id_statistik` (PK), `label`, `nilai`, `urutan`, `is_active` |
-| `T_Pengaturan` | Pengaturan konfigurasi sistem (*key-value*) | `kunci` (PK), `nilai`, `tipe`, `diperbarui_oleh` |
+| `T_Pengaturan` | Pengaturan konfigurasi global situs (*key-value*) | `kunci` (PK), `nilai`, `tipe`, `diperbarui_oleh` |
 | `T_Audit_Log` | Jejak rekam aktivitas dan perubahan data | `id_log` (PK), `id_akun` (FK), `aksi`, `entitas`, `id_entitas`, `ip_address` |
-| `T_Media` | Indeks berkas fisik dan media penyimpanan | `id_media` (PK), `nama_berkas`, `kunci_penyimpanan`, `url`, `tipe_mime`, `ukuran_byte` |
+| `T_Media` | Indeks berkas media di Cloudflare R2 / disk lokal | `id_media` (PK), `nama_berkas`, `kunci_penyimpanan`, `url`, `tipe_mime`, `ukuran_byte` |
 
-### 3. Normalisasi Relasional Penuh (1NF, 2NF, 3NF) & Zero-Storage Views
-- **1NF (First Normal Form)**: Seluruh atribut bernilai atomik. Atribut multi-nilai seperti multi-foto (`T_Berita_Foto`, `T_Proker_Dokumentasi`) dan anggota tim prestasi (`T_Prestasi_Anggota`) telah dipisahkan ke tabel relasional terdedikasi.
-- **2NF (Second Normal Form)**: Tidak ada ketergantungan parsial pada candidate key komposit. Seluruh atribut non-kunci bergantung penuh pada primary key masing-masing entitas.
-- **3NF (Third Normal Form)**: Tidak ada ketergantungan transitif. Sebagai contoh, referensi fakultas pada `M_Anggota` diturunkan secara hierarkis melalui `M_Jurusan` -> `M_Fakultas`. Kredensial login dipisahkan ke `M_Akun`.
-- **Zero-Storage Compatibility Views**: Modul web dan sistem lama membaca data secara *real-time* melalui 21 Virtual SQL Views (`users`, `departments`, `web_members`, `web_posts`, dll.) tanpa menciptakan duplikasi fisik tabel.
+### 3. Normalisasi & Konsolidasi ADR 009
+- **1NF – 3NF**: Atribut relasional terpisah rapi (fakultas diturunkan via `M_Jurusan` → `M_Fakultas`, kredensial login dipisah di `M_Akun`, anggota tim prestasi dipisah di `T_Prestasi_Anggota`).
+- **Konsolidasi Tabel (ADR 009)**: Tabel lama `T_Proker_Dokumentasi`, `T_Berita_Foto`, `T_Galeri`, `T_Statistik`, serta seluruh SQL Views telah dihapus. Multi-foto digabung ke kolom `foto_dokumentasi`, aset media terpusat di `T_Media`, dan statistik beranda dihitung dinamis atau dikonfigurasi lewat `T_Pengaturan`.
+- **Database Bersama Ekosistem PERISAI**: Database Turso juga menampung **13 tabel eksklusif `PSDM-PORTAL`** (`M_Kategori_Kegiatan`, `T_Kegiatan`, `T_Absensi`, `T_Izin_Kegiatan`, `T_PJ_Departemen`, `T_Akun_Role`, `T_WA_Broadcast`, `T_WA_Broadcast_Penerima`, `T_WA_Pengingat`, `T_WA_Pengingat_Penerima`, `M_Konfigurasi_PDH`, `T_Sesi_PDH`, `T_Catatan_PDH`). CMS publik dilarang mengubah atau menghapus tabel-tabel tersebut.
 
 ---
 
 ## 🔑 Kredensial Login Fungsionaris (PRN Based)
 
-Sistem menggunakan nomor registrasi **PRN (ID PERISAI)** sebagai identitas login utama pengurus:
-- **Username Login**: Format ID PERISAI (misalnya: `PRN 0238`, `PRN 0241`, `PRN 0253`).
-- **Default Password**: `perisai2026` (Dihash menggunakan algoritma aman SHA-256).
-- **Pengurus Wajib**: Mengganti kata sandi setelah melakukan login pertama kali di portal fungsionaris.
+Sistem menggunakan nomor registrasi **PRN (ID PERISAI)** atau email terdaftar di `M_Anggota` sebagai identitas login utama pengurus:
+- **Identitas Login**: Format ID PERISAI (misalnya: `PRN0238` atau `PRN 0238`, otomatis dinormalisasi) atau alamat email di `M_Anggota`.
+- **Algoritma Hash**: Format standar PSDM **97-karakter PBKDF2-HMAC-SHA256** (`<32-hex salt>:<64-hex key>`, `100.000` iterasi via Web Crypto API). Akun seed legacy berformat SHA-256 otomatis di-rehash ke format PBKDF2 saat login berhasil.
+- **Pengurus Wajib**: Mengganti kata sandi awal (`<kata-sandi-awal>` yang diberikan secara internal) setelah login pertama kali.
 
 ---
 
@@ -93,22 +90,25 @@ Berkas DDL SQL murni tersedia di:
 ## ⚡ Skrip Operasional Database
 
 ```bash
-# Migrasi ulang bersih seluruh skema & seed fungsionaris ke SQLite lokal & Turso Cloud
-node scripts/reset-and-remigrate-all.mjs
+# Generate Prisma Client (21 model)
+npx prisma generate
 
-# Verifikasi konsistensi seluruh 49 tabel antara SQLite lokal & Turso Cloud
+# Uji koneksi Turso Cloud LibSQL & Cloudflare R2
+npm run test:connections
+
+# Diagnostik lengkap infrastruktur (Turso, R2 CDN, R2 S3 API, Turnstile)
+npm run check:infra
+
+# Verifikasi konsistensi tabel antara SQLite lokal & Turso Cloud
 node scripts/verify-all-db.mjs
 
-# Seeding data lengkap pengurus 2026/2027 ke SQLite lokal
-npx tsx scripts/seed-complete-2026.ts
+# Pengecekan keamanan file migrasi SQL
+node db/guard.mjs sql db/migrations/<nama_file>.sql
 
-# Migrasi skema dan seeding ke klaster Turso Cloud
-node scripts/migrate-and-seed-turso.mjs
-
-# Perbarui model Prisma ORM
-node scripts/update-prisma-schema.js
-node ./node_modules/prisma/build/index.js generate
-
-# Pengecekan keamanan skema live terhadap tabel terlindungi
-node db/guard.mjs live
+# Pengecekan snapshot skema live SQLite lokal
+node db/guard.mjs live psdm-db.db
 ```
+
+> **Catatan**:
+> - Skrip seeding/reset lokal (`prisma/seed*.ts`, `scripts/*seed*`, `scripts/*-turso.mjs`, `scripts/reset-and-remigrate-all.mjs`) sengaja diabaikan oleh `.gitignore` agar data kredensial/seed tidak ter-push ke Git.
+> - **Peringatan**: Jangan jalankan `db/migrate-turso.mjs` secara langsung pada database Turso baru karena bagian seeding-nya masih merujuk tabel `web_*` lama. Gunakan `turso db shell <nama-db> < db/migrations/002_complete_perisai_schema.sql` dan indeks komposit di [`docs/DATABASE_TURSO.md`](../docs/DATABASE_TURSO.md).

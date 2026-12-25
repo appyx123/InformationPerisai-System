@@ -6,6 +6,7 @@
 > Arsitektur basis data resmi yang aktif adalah:
 > - **Lingkungan Lokal**: SQLite 3 (`better-sqlite3`, berkas `psdm-db.db`).
 > - **Lingkungan Produksi**: Turso Cloud LibSQL (`@libsql/client` di atas Cloudflare Workers Edge).
+> - **Dokumen Terkini**: Lihat [`docs/DATABASE_TURSO.md`](../DATABASE_TURSO.md), [`docs/decisions.md`](../decisions.md), dan [`docs/operations.md`](../operations.md).
 
 ---
 

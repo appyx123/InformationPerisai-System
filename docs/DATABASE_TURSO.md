@@ -680,7 +680,7 @@ Semua kunci di bawah dibaca dari tabel `T_Pengaturan` melalui `getPublicSettings
 - **Format Backward Compatibility yang Tetap Didukung Saat Verifikasi**:
   1. Versioned Edge PBKDF2 (`pbkdf2$<iters>$<sha256|sha512>$<saltHex>:<keyHex>`).
   2. Legacy PBKDF2 / scrypt (`<saltHex>:<keyHex>` selain 97-karakter, mis. 161-karakter SHA-512 / scrypt 64-byte khusus Node.js).
-  3. Legacy SHA-256 64-karakter hex (seed awal `perisai2026`) → otomatis di-rehash ke format 97-karakter PBKDF2-SHA256 saat login berhasil.
+  3. Legacy SHA-256 64-karakter hex (seed awal) → otomatis di-rehash ke format 97-karakter PBKDF2-SHA256 saat login berhasil.
 
 ### Pemetaan Role & RBAC
 - `SUPER_ADMIN` → Akses penuh seluruh modul & manajemen user/role.
@@ -690,21 +690,23 @@ Semua kunci di bawah dibaca dari tabel `T_Pengaturan` melalui `getPublicSettings
 
 ---
 
-## 9. Integrasi Database Bersama PSDM & Schema Guard
+## 9. Integrasi Database Bersama PSDM, KOMPRES & Schema Guard
 
-Database organisasi berbagi lingkungan dengan sistem **PSDM** (ADR 007). Daftar tabel bawaan PSDM yang **terlindungi (read-only / dilarang diubah secara destruktif)** dicatat di `db/protected-schema.snapshot.json`:
+Database **Turso Cloud LibSQL** organisasi digunakan bersama oleh tiga repositori UKM PERISAI UMI:
+- **`InformationPerisai-System`** (`perisaiumi.web.id`) — portal publik & CMS (21 tabel `M_*`/`T_*`).
+- **`PSDM-PORTAL`** (`psdmperisai.online`) — presensi, izin kegiatan, PDH, poin, dan WA bot (25 tabel `M_*`/`T_*`, didefinisikan di `../PSDM-PORTAL/src/db/schema/`).
+- **`KOMPRES_Portal`** — portal kompetisi & prestasi.
 
-| No | Tabel Terlindungi PSDM | Fungsi |
-| :-: | :--- | :--- |
-| 1 | `users` | Data pengguna sistem PSDM |
-| 2 | `sessions` | Sesi login PSDM |
-| 3 | `departments` | Master departemen PSDM |
-| 4 | `fakultas` | Master fakultas PSDM |
-| 5 | `program_studi` | Master program studi PSDM |
-| 6 | `activities` | Daftar kegiatan PSDM |
-| 7 | `attendances` | Presensi kegiatan PSDM |
-| 8 | `permissions` | Pengajuan izin ketidakhadiran PSDM |
-| 9 | `pj_departments` | Pemetaan penanggung jawab departemen PSDM |
+### A. Pemetaan Tabel Bersama & Tabel Eksklusif `PSDM-PORTAL` (Skema Terkini)
+
+| Kategori | Jumlah | Daftar Tabel (`M_*` / `T_*`) | Aturan Akses dari CMS |
+| :--- | :---: | :--- | :--- |
+| **Tabel Bersama (`InformationPerisai-System` ↔ `PSDM-PORTAL`)** | 12 | `M_Fakultas`, `M_Jurusan`, `M_Departemen`, `M_Jabatan`, `M_Periode`, `M_Role`, `M_Anggota`, `M_Akun`, `T_Sesi`, `T_Kepengurusan`, `T_Pengaturan`, `T_Audit_Log` | Baca & tulis sesuai kontrak skema terpadu; **dilarang** mengubah tipe kolom/menghapus kolom tanpa koordinasi lintas-repo |
+| **Tabel Eksklusif `PSDM-PORTAL` (Terlindungi)** | 13 | `M_Kategori_Kegiatan`, `T_Kegiatan`, `T_Absensi`, `T_Izin_Kegiatan`, `T_PJ_Departemen`, `T_Akun_Role`, `T_WA_Broadcast`, `T_WA_Broadcast_Penerima`, `T_WA_Pengingat`, `T_WA_Pengingat_Penerima`, `M_Konfigurasi_PDH`, `T_Sesi_PDH`, `T_Catatan_PDH` | **Read-only / Tidak boleh disentuh** (dilarang `DROP`, `ALTER`, `DELETE`, atau `UPDATE` dari CMS) |
+
+### B. Status `db/protected-schema.snapshot.json` & `db/guard.mjs`
+> [!WARNING]
+> **Snapshot Usang**: File `db/protected-schema.snapshot.json` (dibuat `2026-10-07`) masih mencatat **9 nama tabel Inggris lama PSDM** (`activities`, `attendances`, `departments`, `fakultas`, `permissions`, `pj_departments`, `program_studi`, `sessions`, `users`), dan regex di `db/guard.mjs` masih mengizinkan hanya prefiks `(?!web_)`. Sementara itu, `PSDM-PORTAL` kini telah sepenuhnya bermigrasi ke skema `M_*`/`T_*` (25 tabel di atas). Tim developer perlu memperbarui `db/guard.mjs` dan `db/protected-schema.snapshot.json` agar memproteksi 13 tabel eksklusif PSDM terkini.
 
 ### Aturan Wajib Migrasi
 1. **Dilarang** menjalankan `prisma migrate dev`, `prisma migrate reset`, atau `prisma db push --force-reset`.
@@ -713,7 +715,7 @@ Database organisasi berbagi lingkungan dengan sistem **PSDM** (ADR 007). Daftar 
    ```bash
    node db/guard.mjs sql db/migrations/<nama_file>.sql
    ```
-4. Verifikasi integritas database SQLite live:
+4. Verifikasi integritas database SQLite live (khusus DB lokal yang masih memiliki snapshot legacy):
    ```bash
    node db/guard.mjs live psdm-db.db
    ```
@@ -724,9 +726,8 @@ Database organisasi berbagi lingkungan dengan sistem **PSDM** (ADR 007). Daftar 
 
 Berdasarkan audit menyeluruh terhadap repositori, beberapa hal penting berikut perlu diperhatikan oleh tim developer:
 
-1. **Konsolidasi ADR 009 vs `db/README.md`**:
-   - Skema aktif di `prisma/schema.prisma` dan `db/migrations/002_complete_perisai_schema.sql` adalah **21 tabel fisik** (tanpa `T_Galeri`, `T_Statistik`, `T_Berita_Foto`, `T_Proker_Dokumentasi`, dan tanpa SQL views).
-   - `db/README.md` masih mencantumkan dokumentasi lama (25 tabel + 21 views). Gunakan dokumen ini (`docs/DATABASE_TURSO.md`) dan `prisma/schema.prisma` sebagai acuan terbaru.
+1. **Snapshot Proteksi PSDM (`db/protected-schema.snapshot.json`) & `db/guard.mjs` Usang**:
+   - `db/protected-schema.snapshot.json` masih memuat 9 tabel lama PSDM berbahasa Inggris (`users`, `sessions`, `activities`, dll.), sedangkan `PSDM-PORTAL` terkini telah menggunakan 25 tabel `M_*`/`T_*` (12 bersama + 13 eksklusif PSDM). Selain itu, regex `db/guard.mjs` masih menggunakan pengecualian `(?!web_)`.
 2. **Peringatan pada `db/migrate-turso.mjs`**:
    - Skrip `db/migrate-turso.mjs` masih memiliki bagian seeding lama yang menyisipkan data ke tabel `web_department_profiles`, `web_site_settings`, `web_periods`, `web_statistics`, `web_extra_people`, dan `web_user_access` (skema sebelum konsolidasi `M_*`/`T_*`). **Jangan jalankan skrip tersebut secara langsung** pada database Turso baru tanpa memperbarui bagian seeding-nya terlebih dahulu.
 3. **Sinkronisasi Indeks Komposit ke Turso**:

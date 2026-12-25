@@ -1,3 +1,7 @@
+> [!WARNING]
+> **DOKUMEN HISTORIS (SNAPSHOT OKTOBER 2026)**: Laporan audit ini dipertahankan apa adanya sebagai arsip historis. Sejumlah detail di bawah telah berubah pada kode produksi terkini, antara lain: domain produksi kini `https://perisaiumi.web.id` (bukan `perisai-umi.org`), hashing kata sandi telah distandarkan ke **PBKDF2-HMAC-SHA256 97-karakter** kompatibel PSDM (bukan `scrypt`), media R2 disajikan via proxy same-origin `/api/media/file/[...key]` (batas 10 MB, SVG ditolak), `PrismaClient` diisolasi per-request (`WeakMap`) + Turso HTTP `v2/pipeline`, modul `/admin/statistics` telah dihapus, izin periode memakai `departments:*` & audit memakai `audit:read`, serta test suite kini terdiri dari **19 test cases di 10 file**.
+> Untuk dokumentasi terkini, rujuk [`README.md`](../README.md), [`docs/DATABASE_TURSO.md`](../docs/DATABASE_TURSO.md), [`docs/ADMIN_GUIDE.md`](../docs/ADMIN_GUIDE.md), [`docs/operations.md`](../docs/operations.md), dan [`docs/decisions.md`](../docs/decisions.md).
+
 # PERISAI UMI — Master Architecture Audit & Project Intelligence Report
 
 > **Target Codebase**: `InformationPerisai-System`  
